@@ -57,7 +57,9 @@ def profile_text() -> str:
     if not PROFILE.is_file():
         PROFILE.write_text(PROFILE_TEMPLATE, encoding="utf-8")
         raise SystemExit(f"Created {PROFILE}. Fill in your full history there, then rerun.")
-    return PROFILE.read_text(encoding="utf-8-sig")
+    from .util import read_shared
+
+    return read_shared(PROFILE, "utf-8-sig") or ""
 
 
 def app_dir(job) -> Path:
@@ -630,7 +632,9 @@ def merge_into_profile(uploaded: str, provider: str | None = None, current: str 
     """Fold an uploaded resume into the master profile structure without losing anything from either.
     `current` is the editor text (unsaved edits included); defaults to the file on disk."""
     if not current:
-        current = PROFILE.read_text(encoding="utf-8-sig") if PROFILE.is_file() else PROFILE_TEMPLATE
+        from .util import read_shared
+
+        current = read_shared(PROFILE, "utf-8-sig") or PROFILE_TEMPLATE
     return ai.ask(
         f"""Merge the UPLOADED RESUME into the MASTER PROFILE below and return the complete merged profile in Markdown using
 exactly the master profile's section structure (Contact, Summary, Skills, Experience, Projects, Education,

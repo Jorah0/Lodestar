@@ -74,10 +74,15 @@ def local(ts: str) -> str:
         return str(ts or "")
 
 
-def _load() -> dict:
+def _load(strict: bool = False) -> dict:
+    """strict: for a caller that saves the result again; a file that stays unreadable is raised, never read as empty."""
     try:
-        data = json.loads(PATH.read_text(encoding="utf-8")) if PATH.is_file() else {}
-    except (OSError, ValueError):  # a corrupt file reads as "nothing checked yet"
+        data = json.loads(util.read_shared(PATH) or "{}")
+    except OSError:
+        if strict:
+            raise
+        data = {}
+    except ValueError:  # a corrupt file reads as "nothing checked yet"
         data = {}
     if not isinstance(data, dict):
         data = {}
@@ -94,7 +99,7 @@ def record(kind: str, name: str | None, result: dict, key_fp: str) -> None:
     rec = {k: result[k] for k in ("status", "detail", "model", "quota") if result.get(k) not in (None, "")}
     rec |= {"checked_at": _now(), "fp": key_fp}
     with _LOCK:
-        data = _load()
+        data = _load(strict=True)
         old = (data.get("mail") if kind == "mail" else data["keys"].get(name)) or {}
         if kind == "mail":
             data["mail"] = rec
@@ -146,7 +151,7 @@ def track(kind: str, name: str, status: str, detail: str = "") -> None:
     'locked'), with a history line when it changed. Never raises: bookkeeping must not break a search or a sign-in."""
     try:
         with _LOCK:
-            data = _load()
+            data = _load(strict=True)
             group = data[kind] = data.get(kind) if isinstance(data.get(kind), dict) else {}
             prev = group.get(name) or {}
             old, detail = prev.get("status", ""), str(detail or "")[:200]
@@ -165,7 +170,7 @@ def forget(kind: str, name: str) -> None:
     """A link that no longer exists (a removed site account): its state goes; its history lines stay as history."""
     try:
         with _LOCK:
-            data = _load()
+            data = _load(strict=True)
             if (data.get(kind) or {}).pop(name, None) is not None:
                 _save(data)
     except Exception:  # ponytail: an unwritable file keeps the old state until the next change
@@ -207,7 +212,7 @@ def lost() -> list[dict]:
 
 def _forget(name: str) -> None:
     with _LOCK:
-        data = _load()
+        data = _load(strict=True)
         if data["keys"].pop(name, None) is not None:
             _save(data)
 

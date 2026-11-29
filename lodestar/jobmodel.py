@@ -5,7 +5,7 @@ that changes (the loop's 'job model' step, at most daily) and, once built, is th
 (ai.model_for, pref jobmodel). Everything stays on this machine: the model lives in your Ollama.
 
 What it learns from (decisions): jobs you moved to applied or beyond (interviews and offers weigh most) are pursued;
-Inbox auto-track proposals you rejected and jobs you withdrew are passed on. Every fourth decision is held out of the
+Inbox auto-track proposals you rejected and jobs you withdrew are passed on. About a quarter is held out of the
 model so evaluate() can score it on decisions it never saw (pairwise: does it rank a pursued job above a passed one?).
 
 The knowledge goes in as the model's message history (Modelfile MESSAGE), not its SYSTEM prompt: Ollama replaces a
@@ -56,8 +56,12 @@ def built() -> dict | None:
 
 
 def forget() -> None:
-    """The model is gone (Ollama rejected it): Lodestar goes back to the base model until the next build."""
+    """The model is gone (Ollama rejected it): Lodestar goes back to the base model until the next build, and the Model
+    lab shows no release as live."""
+    from .modellab import live_lost
+
     _set_meta(KEY, None)
+    live_lost()
 
 
 # ----------------------------------------------------------------------------- what it learns from
@@ -67,10 +71,15 @@ def _snippet(text, n: int = 200) -> str:
 
 def decisions() -> list[dict]:
     """Your decisions, oldest first: {id, label: pursued | passed, strength: 2 interview/offer, 1 otherwise, title,
-    company, location, jd}. Jobs past saved are pursued; rejected auto-track proposals and withdrawn jobs are passed."""
-    out = []
+    company, location, jd}. Jobs past saved are pursued; rejected auto-track proposals and withdrawn jobs are passed.
+    A job you retracted as evidence (Model lab > Evidence) is left out of everything a model learns from."""
+    from .broker import user_retracted
+
+    gone, out = user_retracted(), []
     for j in db.con().execute("SELECT id, title, company, location, jd, status FROM jobs WHERE status IN (%s) ORDER BY id"
                               % ",".join("?" * (len(PURSUED) + 1)), (*PURSUED, "withdrawn")).fetchall():
+        if f"job:{j['id']}" in gone:
+            continue
         out.append({"id": f"job:{j['id']}", "label": "passed" if j["status"] == "withdrawn" else "pursued",
                     "strength": 2 if j["status"] in STRONG else 1, "title": j["title"], "company": j["company"],
                     "location": j["location"] or "", "jd": j["jd"] or ""})
@@ -88,10 +97,15 @@ def decisions() -> list[dict]:
 
 
 def split(rows: list[dict]) -> tuple[list[dict], list[dict]]:
-    """(learned, held out): every fourth decision is held out for evaluate(); the model learns the newest of the rest."""
-    held = [r for i, r in enumerate(rows) if i % 4 == 3]
-    learn = [r for i, r in enumerate(rows) if i % 4 != 3]
-    return learn[-MAX_EXAMPLES:], held
+    """(learned, held out): about a quarter, by a stable hash of the decision id, is held out for evaluate() (a decision
+    never moves when others arrive: a model would be scored on what it was taught); the model learns the newest of
+    the rest."""
+    held = [r for r in rows if _held(r["id"])]
+    return [r for r in rows if not _held(r["id"])][-MAX_EXAMPLES:], held
+
+
+def _held(decision_id: str) -> bool:
+    return int(hashlib.sha256(f"held:{decision_id}".encode()).hexdigest()[:8], 16) % 4 == 0
 
 
 PLAYBOOK = Path(__file__).with_name("data") / "playbook.json"
@@ -221,13 +235,19 @@ def accuracy(model: str) -> dict:
     _, held = split(decisions())
     pos, neg = [r for r in held if r["label"] == "pursued"], [r for r in held if r["label"] == "passed"]
     if not pos or not neg:
-        raise SystemExit(f"not enough held-out decisions to evaluate ({len(pos)} pursued, {len(neg)} passed on; every "
-                         "fourth decision is held out): apply to or pass on more jobs first")
+        raise SystemExit(f"not enough held-out decisions to evaluate ({len(pos)} pursued, {len(neg)} passed on; about a "
+                         "quarter of your decisions is held out): apply to or pass on more jobs first")
+    return _pairwise(model, pos, neg)
+
+
+def _pairwise(model: str, pos: list[dict], neg: list[dict]) -> dict:
+    """{accuracy, scored, pairs}: the share of all (pursued, passed) pairs ranked the right way round. A pair the model
+    gave no score for counts against it, so two models are always compared over the same pairs; none scored = None."""
     s = _scores(model, pos + neg)
     pairs = [(s.get(p["id"]), s.get(n["id"])) for p in pos for n in neg]
-    pairs = [(a, b) for a, b in pairs if a is not None and b is not None]
-    acc = sum(1.0 if a > b else 0.5 if a == b else 0.0 for a, b in pairs) / len(pairs) if pairs else None
-    return {"accuracy": None if acc is None else round(acc, 2), "scored": len(pairs), "pairs": len(pos) * len(neg)}
+    got = [(a, b) for a, b in pairs if a is not None and b is not None]
+    acc = sum(1.0 if a > b else 0.5 if a == b else 0.0 for a, b in got) / len(pairs) if got else None
+    return {"accuracy": None if acc is None else round(acc, 2), "scored": len(got), "pairs": len(pairs)}
 
 
 def tick() -> dict | None:
@@ -264,17 +284,14 @@ def evaluate() -> dict:
     _, held = split(decisions())
     pos, neg = [r for r in held if r["label"] == "pursued"], [r for r in held if r["label"] == "passed"]
     if not pos or not neg:
-        raise SystemExit(f"not enough held-out decisions to evaluate ({len(pos)} pursued, {len(neg)} passed on; every "
-                         "fourth decision is held out): apply to or pass on more jobs first")
+        raise SystemExit(f"not enough held-out decisions to evaluate ({len(pos)} pursued, {len(neg)} passed on; about a "
+                         "quarter of your decisions is held out): apply to or pass on more jobs first")
     cur = built()
     models = [m for m in ((cur or {}).get("base") or base(), NAME if cur else None) if m]
     out = {"at": _utc(), "pairs": len(pos) * len(neg), "models": {}}
     for m in models:
-        s = _scores(m, pos + neg)
-        pairs = [(s.get(p["id"]), s.get(n["id"])) for p in pos for n in neg]
-        pairs = [(a, b) for a, b in pairs if a is not None and b is not None]
-        acc = sum(1.0 if a > b else 0.5 if a == b else 0.0 for a, b in pairs) / len(pairs) if pairs else None
-        out["models"][m] = {"accuracy": None if acc is None else round(acc, 2), "scored": len(pairs)}
+        r = _pairwise(m, pos, neg)
+        out["models"][m] = {"accuracy": r["accuracy"], "scored": r["scored"]}
     _set_meta(EVAL_KEY, out)
     return out
 

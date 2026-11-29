@@ -33,7 +33,7 @@ STANDARD_HEADINGS = re.compile(
     r"publications|awards|honors|honors and awards|volunteer( experience| work)?|volunteering|languages|interests|references|"
     r"training|courses|coursework|achievements|accomplishments|leadership|activities|affiliations|memberships|"
     r"professional development|research|patents|portfolio|additional information|military service|preferences.*)$")
-EMAIL = re.compile(r"[^@\s<>()|,;]+@[^@\s<>()|,;]+\.[a-z]{2,}", re.I)
+EMAIL = re.compile(r"[^@\s<>()|,;]{1,64}@[^@\s<>()|,;]{1,255}\.[a-z]{2,}", re.I)
 PHONE = re.compile(r"(?<!\d)(\+?\d[\d\s().-]{7,}\d)(?!\d)")
 NUMBER = re.compile(r"\d|%|\$|€|£|\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve|dozen|hundred|thousand|million|"
                     r"billion|double[ds]?|tripled?|half|halved)\b", re.I)

@@ -58,6 +58,8 @@ class Window(unittest.TestCase):
     def setUp(self):
         self.addCleanup(settings.set_pref, "close_to_taskbar", settings.pref("close_to_taskbar"))
         self.addCleanup(setattr, desktop, "QUIT", False)
+        self.addCleanup(setattr, desktop, "MINIMIZES", desktop.MINIMIZES)
+        desktop.MINIMIZES = True  # what Windows does (elsewhere the close button closes)
 
     def test_closing_minimizes_to_the_taskbar_until_turned_off_or_quit(self):
         w = FakeWindow()

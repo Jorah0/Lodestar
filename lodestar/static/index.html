@@ -475,7 +475,7 @@
       <button class="b ghost sm" onclick="labDo('profile_set', {name: $('#labProfName').value, reserve_gib: $('#labProfGib').value}, this)">Save profile</button></div>
     <div id="labHw" class="muted">not checked yet</div></div>
   <div class="panel" id="labCatCard"><h3>Models</h3>
-    <div class="row"><input id="labQ" placeholder="search: name, task, &quot;q4 coding&quot;, &quot;describes images&quot;" style="flex:1" onkeydown="if(event.key==='Enter')labSearch()">
+    <div class="row"><input id="labQ" placeholder="search: name, size or task, e.g. &quot;qwen q4&quot;" style="flex:1" onkeydown="if(event.key==='Enter')labSearch()">
       <label>Show <select id="labView" onchange="labSearch()"><option value="all">All models</option><option value="fits">Fits my hardware</option><option value="installed">Installed</option></select></label>
       <button class="b" onclick="labSearch(this)">Search</button>
       <button class="b ghost sm" onclick="labDo('hf_sync', {q: $('#labQ').value}, this)" title="reads public model metadata from Hugging Face (no weights downloaded)">Look up on Hugging Face</button></div>
@@ -487,7 +487,7 @@
       <button class="b ghost sm" onclick="labDo('help', {}, this)">Help me choose</button></div>
     <div id="labExisting" class="row">
       <label>Model <select id="labVar"></select></label>
-      <label>Use <select id="labRoute"><option value="inference">as is (with your examples)</option><option value="adapter">fine-tune an adapter (LoRA)</option><option value="full">full fine-tune</option></select></label>
+      <label>Use <select id="labRoute"><option value="inference">as is (with your examples)</option><option value="adapter">fine-tune an adapter (LoRA)</option></select></label>
       <label>Context <input id="labCtx" type="number" min="512" max="262144" step="512" value="8192" style="width:90px"></label>
       <label>Requests at once <input id="labConc" type="number" min="1" max="8" value="1" style="width:55px"></label>
       <label>KV cache <select id="labKv"><option value="f16">f16</option><option value="q8_0">q8_0</option><option value="q4_0">q4_0</option></select></label>
@@ -516,7 +516,7 @@
   <div class="panel" id="labRelCard"><h3>Candidates and the live model</h3><div id="labRel" class="muted">no candidates yet</div></div>
   <div class="panel" id="labTrainCard"><h3>Training</h3><div id="labEnv" class="muted"></div><div id="labJobs"></div></div>
   <div class="panel" id="labEvCard"><h3>Evidence</h3>
-    <p class="muted">Versioned facts the model may use, each with what it may be used for (shown, retrieved, trained on). A retracted fact disappears from answers and the next training set.</p>
+    <p class="muted">Versioned facts the model may use, each with what it may be used for (shown, retrieved, trained on). A retracted job leaves everything the local model learns from and the next training set (a profile fact: remove it, or mark it disputed, under Profile).</p>
     <div class="row"><button class="b ghost sm" onclick="labDo('ev_publish', {}, this)">Publish my tracked jobs as evidence</button></div><div id="labEv"></div></div>
   <div class="panel" id="labMediaCard"><h3>Media generation</h3>
     <p class="muted">Local image, speech and music tools (ComfyUI, LocalAI). Lodestar only talks to them on this computer and only when you click.</p>

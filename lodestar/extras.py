@@ -722,6 +722,7 @@ def ext_autofill(questions: list[str], eeo: bool = False, salary: bool = False, 
 SKIP_DIRS = {"backups", "snapshots", "cache", "__pycache__", "procs",
              "mail",  # applications/*/mail/: received attachments, still in the mailbox (up to 25 MB a message)
              "browser-profile",  # the apply agent's browser profile: live site sign-ins (cookies), hundreds of MB
+             "logs",  # console.log is held open by the windowless launcher: moving it aside failed every restore
              "train-env", "media"}  # pass 59: the training venv (GBs of CUDA torch) and generated media files
 # .env may hold keys or IMAP_PASS in clear text; extension.json holds the paired browsers' secrets (a restore must never
 # bring back a revoked one); capture.token is the running server's bookmarklet token; update-state.json would make the
@@ -898,7 +899,7 @@ def restore_busy() -> str | None:
         return why
     if updater._others():
         return ("another Lodestar process is running (the app, the desktop window or the loop): restore from Setup > "
-                "Data in that window, or close it first")
+                "Data in that window, or end it first (Setup > Updates > Quit Lodestar: closing the window only minimizes it)")
     return None
 
 

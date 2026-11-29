@@ -25,7 +25,7 @@ $jb = Join-Path $root ".venv\Scripts\lodestar.exe"
 $jbw = Join-Path $root ".venv\Scripts\lodestarw.exe"  # the same commands without a console window
 foreach ($launcher in @("jobbot.exe", "lodestar.exe", "lodestarw.exe")) {  # not $exe: that name is the -Exe switch parameter
   $path = Join-Path $root ".venv\Scripts\$launcher"
-  if (Test-Path $path) { try { [IO.File]::Open($path, "Open", "ReadWrite", "None").Close() } catch { throw "$launcher is running (a Lodestar/jobbot window or monitor loop is open). Close it and run the installer again." } }
+  if (Test-Path $path) { try { [IO.File]::Open($path, "Open", "ReadWrite", "None").Close() } catch { throw "$launcher is running (a Lodestar/jobbot window or monitor loop is open). Quit it (Setup > Updates > Quit Lodestar; closing the window only minimizes it) and run the installer again." } }
 }
 & $py -m pip install --quiet --disable-pip-version-check --upgrade pip
 & $py -m pip install --quiet --disable-pip-version-check -e ".[all]"

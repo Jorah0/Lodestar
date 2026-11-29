@@ -35,7 +35,8 @@ DENY = ("/api/keys", "/api/vault", "/api/accounts", "/api/codes", "/api/email", 
 APPLY_OK = ("/api/apply/status",)  # read-only views of the apply agent stay (its screenshots too)
 DENY_RUN = {"restore", "backup", "update_apply", "update_check", "export", "email_signin", "obsidian", "profile_import",
             "contacts_import", "doctor", "keys_check", "providers_test", "providers_local", "notify_test",
-            "jobmodel", "export_pdf", "council_set", "ai_primary", "council_on", "activity", "lab"}
+            "jobmodel", "export_pdf", "council_set", "ai_primary", "council_on", "activity", "lab",
+            "apply_install"}
 _CODE: dict = {}
 _SRVS: list = []  # one listener per private address
 _LOCK = threading.Lock()
@@ -45,11 +46,18 @@ def _h(s: str) -> str:
     return hashlib.sha256(s.encode()).hexdigest()
 
 
-def _load() -> dict:
+def _load(strict: bool = False) -> dict:
+    """strict: for a caller that saves the result again; a file that stays unreadable is raised, never read as empty."""
+    from .util import read_shared
+
     try:
-        d = json.loads(PATH.read_text(encoding="utf-8"))
+        d = json.loads(read_shared(PATH) or "{}")
         return d if isinstance(d, dict) and isinstance(d.get("sessions"), list) else {"sessions": []}
-    except (OSError, ValueError):
+    except OSError:
+        if strict:
+            raise
+        return {"sessions": []}
+    except ValueError:
         return {"sessions": []}
 
 
@@ -62,7 +70,7 @@ def _save(d: dict) -> None:
 def _add_session(label: str) -> str:
     tok = secrets.token_urlsafe(32)
     with _LOCK:  # read-modify-write: two phones pairing at once both keep their session
-        d = _load()
+        d = _load(strict=True)
         d["sessions"].append({"hash": _h(tok), "label": " ".join(str(label or "phone").split())[:60],
                               "created": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())})
         _save(d)

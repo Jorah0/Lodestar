@@ -6,7 +6,7 @@ from harness import E2ETestCase
 
 GROUPS = {"Pipeline": ["board", "contacts"], "Discover": ["search", "careers", "monitor"],
           "Resume": ["profile", "studio"], "Prepare": ["answers", "coach", "ideas"], "Progress": ["insights"],
-          "Settings": ["accounts", "tools", "setup"]}
+          "Settings": ["accounts", "lab", "tools", "setup"]}
 
 
 class UI(E2ETestCase):

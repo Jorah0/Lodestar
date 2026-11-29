@@ -170,7 +170,9 @@ def accepted(split: str | None = "train") -> list[dict]:
     _init()
     q = "SELECT * FROM lab_examples WHERE status='accepted'" + (" AND split=?" if split else "") + " ORDER BY id"
     rows = [dict(r) | {"target": json.loads(r["target"])} for r in db.con().execute(q, (split,) if split else ())]
-    held = held_out()  # every split: nothing scored by jobmodel.accuracy reaches a model
+    from .broker import user_retracted
+
+    held = held_out() | user_retracted()  # every split: nothing scored by jobmodel.accuracy, or that you retracted
     return [r for r in rows if r["decision_id"] not in held]
 
 
@@ -204,7 +206,8 @@ def few_shot(n: int = 6) -> list[dict]:
     from .drafts import leaks
 
     out = []
-    for r in [r for r in accepted("train") if not leaks(r["prompt"])][-n:]:  # the same floor check as dataset()
+    ok = [r for r in accepted("train") if not (leaks(r["prompt"]) or leaks(json.dumps(r["target"])))]  # as dataset()
+    for r in ok[-n:]:
         out += [{"role": "user", "content": r["prompt"]},
                 {"role": "assistant", "content": json.dumps(r["target"], sort_keys=True)}]
     return out
@@ -219,5 +222,5 @@ def stats() -> dict:
         out["by_status"][r["status"]] = out["by_status"].get(r["status"], 0) + r["n"]
         if r["status"] == "accepted":
             out["by_split"][r["split"]] = out["by_split"].get(r["split"], 0) + r["n"]
-        out["flagged"] += r["f"] or 0
+        out["flagged"] += (r["f"] or 0) if r["status"] == "proposed" else 0  # still to check
     return out

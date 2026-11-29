@@ -86,11 +86,24 @@ def available() -> str | None:
     return None
 
 
+def installable() -> bool:
+    """Playwright is missing and Start may install it: a source install's own environment (deps.ensure)."""
+    import importlib.util
+    import sys
+
+    from . import deps
+
+    return bool(importlib.util.find_spec("playwright") is None and deps.REQUIREMENTS and not deps.frozen()
+                and sys.prefix != sys.base_prefix)
+
+
 def install_playwright() -> None:
     """Your click only (Start in the page, `apply-agent run`): pip install the apply extra when Playwright is missing,
     never its browsers (the agent drives your installed Edge / Chrome; no 'playwright install'). Raises why it could not."""
     from . import deps
 
+    if deps.frozen() and deps.missing("apply"):  # rebuilding the exe would not help: it never bundles Playwright
+        raise SystemExit("the apply agent needs the source install: the standalone exe does not carry Playwright")
     if deps.missing("apply") and (why := deps.ensure("apply")["error"]):
         raise SystemExit(f"the apply agent needs Playwright: {why}")
 
@@ -518,7 +531,7 @@ def recover() -> int:
 def status(brief: bool = False) -> dict:
     recover()
     live = db.live_runs()
-    out = {"available": available(), "live": [_public(r) for r in live if r["state"] != "queued"],
+    out = {"available": available(), "installable": installable(), "live": [_public(r) for r in live if r["state"] != "queued"],
            "queue": sum(r["state"] == "queued" for r in live), "profile": PROFILE_DIR.is_dir(),
            "login_open": bool(_LOGIN and _LOGIN.poll() is None)}
     if not brief:

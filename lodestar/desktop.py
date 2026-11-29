@@ -4,12 +4,17 @@ created, the UI opens in the default browser instead so the app is never dead on
 """
 import os
 import socket
+import threading
 import webbrowser
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 APP_ID = "Lodestar.Desktop"      # explicit AppUserModelID so the taskbar shows our emblem, not python.exe's
 QUIT = False  # set by quit() / relaunch(): the next close really closes (else close_to_taskbar minimizes)
+STOP = threading.Event()  # set by quit(): ends the browser fallback, which has no window to close
+MINIMIZES = os.name == "nt"  # elsewhere a vetoed close also blocks Cmd+Q and the session's end: the close button closes
+_MUTEX = None  # this process's hold on "one desktop window per data folder" (already_open)
+WAIT = 20  # seconds a second start waits for the first one's window (already_open)
 _MIN_THREADS: list = []  # the minimize threads _on_closing starts (tests join the last one)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"  # per user: no admin rights, removed by toggling off
 
@@ -20,9 +25,9 @@ def _on_closing(window):
     pywebview runs this on the UI thread, so the minimize goes to its own thread."""
     from . import settings
 
-    if QUIT or _session_ending() or not settings.pref("close_to_taskbar"):
+    if not MINIMIZES or QUIT or _session_ending() or not settings.pref("close_to_taskbar"):
         return None  # a sign-out / shutdown always closes: never block Windows from ending the session
-    t = __import__("threading").Thread(target=window.minimize, daemon=True)
+    t = threading.Thread(target=window.minimize, daemon=True)
     _MIN_THREADS[:] = [t]
     t.start()
     return False
@@ -60,6 +65,7 @@ def quit() -> None:  # noqa: A001 (the desktop app's own Quit, not the builtin)
     """Setup > Quit Lodestar: close the window for real (the process then ends like a closed window always did)."""
     global QUIT
     QUIT = True
+    STOP.set()
     try:
         import webview
 
@@ -67,6 +73,140 @@ def quit() -> None:  # noqa: A001 (the desktop app's own Quit, not the builtin)
             w.destroy()
     except Exception:
         pass
+
+
+def announce(port: int) -> None:
+    """The desktop app's server is up: who runs it and where, for a second start (already_open)."""
+    import json
+    import time
+
+    from . import util
+    from .config import HOME
+
+    try:
+        util.write_atomic(HOME / "procs" / "desktop.json", json.dumps({"pid": os.getpid(), "port": port, "since": time.time()}))
+    except OSError:
+        pass
+
+
+def _running() -> dict | None:
+    """What another, living process announced: {pid, port, since}."""
+    import json
+
+    from . import updater, util
+    from .config import HOME
+
+    try:
+        d = json.loads(util.read_shared(HOME / "procs" / "desktop.json") or "{}")
+        pid, since = int(d["pid"]), float(d["since"])
+        int(d["port"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return d if pid != os.getpid() and updater._alive(pid, since) else None
+
+
+def retire() -> None:
+    """The desktop app is ending: nothing to bring forward any more."""
+    import json
+
+    from .config import HOME
+
+    f = HOME / "procs" / "desktop.json"
+    try:
+        if json.loads(f.read_text(encoding="utf-8"))["pid"] == os.getpid():
+            f.unlink()
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+
+def _answers(port: int) -> bool:
+    import http.client
+    import urllib.request
+
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{port}/", timeout=2) as r:
+            return r.status == 200
+    except (OSError, ValueError, http.client.HTTPException):  # nothing, or another program, is on that port
+        return False
+
+
+def already_open() -> bool:
+    """Another desktop app of this data folder runs: its window (or, in the browser fallback, its page) was brought
+    forward, and this start should end (two would run two monitor loops; the close button only minimizes, so a second
+    click on the shortcut is how it happens). A Windows named mutex per data folder, freed by Windows however the
+    process ends. Nothing answers for WAIT seconds (hung): False, and this start goes on. Elsewhere: False."""
+    global _MUTEX
+    if os.name != "nt" or _MUTEX:
+        return False
+    import ctypes
+    import hashlib
+    import time
+
+    from . import util
+    from .config import HOME
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype, k32.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    name = "Local\\Lodestar-" + hashlib.sha256(os.path.normcase(os.path.realpath(HOME)).encode()).hexdigest()[:16]
+
+    def alone() -> bool:
+        global _MUTEX
+        ctypes.set_last_error(0)
+        h = k32.CreateMutexW(None, 0, name)
+        if h and ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: someone else's. Not kept while waiting, so
+            k32.CloseHandle(h)  # two waiting starts never take each other for the running one
+            return False
+        _MUTEX = h
+        return True
+    until = time.monotonic() + (10 if os.environ.pop("LODESTAR_RESTART", "") else 0)  # a Restart: the old one is ending
+    while not alone():
+        if time.monotonic() >= until:
+            break
+        time.sleep(0.25)
+    else:
+        return False
+    until = time.monotonic() + WAIT
+    while time.monotonic() < until:
+        if d := _running():
+            if _raise_window(int(d["pid"])):
+                return True
+            # its server is up and there is no window: the browser fallback. It must answer: after Quit (or hung) the
+            # socket still accepts for a while
+            if time.time() - float(d["since"]) > 10 and _answers(int(d["port"])):
+                webbrowser.open(f"http://127.0.0.1:{int(d['port'])}/")
+                return True
+        time.sleep(0.25)  # the first start may still be opening its window, or ending after Quit
+        if alone():
+            return False
+    _MUTEX = k32.CreateMutexW(None, 0, name)  # this start goes on beside a hung one: the next must see it
+    lock = HOME / ".deps.lock"
+    return lock.is_file() and not util.lock_abandoned(lock)  # still installing its window package: it opens by itself
+
+
+def _raise_window(pid: int) -> bool:
+    """Bring that process's Lodestar window (WinForms, titled exactly 'Lodestar') forward; False when it has none."""
+    import ctypes
+    from ctypes import wintypes
+
+    u32, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        owner = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid:
+            title, cls = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(64)
+            u32.GetWindowTextW(hwnd, title, 64)
+            u32.GetClassNameW(hwnd, cls, 64)
+            if title.value == "Lodestar" and cls.value.startswith("WindowsForms10."):
+                found.append(hwnd)
+        return not found
+    u32.EnumWindows(each, 0)
+    for hwnd in found:
+        u32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        u32.SetForegroundWindow(hwnd)
+    return bool(found)
 
 
 def autostart_command() -> str:
@@ -173,12 +313,12 @@ def relaunch() -> None:
     window so this process ends. The browser fallback has no window to close: the process ends after a few seconds."""
     import subprocess
     import sys
-    import threading
 
     cmd = [sys.executable, *sys.argv[1:]] if getattr(sys, "frozen", False) else [sys.executable, "-m", "lodestar", *sys.argv[1:]]
     from .util import NO_WINDOW
 
-    subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent.parent), creationflags=NO_WINDOW)  # the new window, no console
+    subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent.parent), creationflags=NO_WINDOW,  # no console
+                     env=os.environ | {"LODESTAR_RESTART": "1"})  # already_open waits for this process to end
     from . import updater
 
     updater.unregister()  # os._exit below skips atexit; the new process must not wait on this one
@@ -197,8 +337,27 @@ def relaunch() -> None:
 
 
 def _browser(url: str) -> None:
+    """Serve the browser until Enter here, Ctrl+C, or Quit Lodestar on the page. Started from the shortcut there is no
+    console to read (sys.stdin is None): only Quit ends it."""
+    import sys
+
     webbrowser.open(url)
+    if sys.stdin is not None:
+        print("Lodestar is running in your browser. Press Enter here to stop it. ", flush=True)
+        threading.Thread(target=_enter, daemon=True).start()
     try:
-        input("Lodestar is running in your browser. Press Enter here to stop it. ")
-    except (EOFError, KeyboardInterrupt):
+        while not STOP.wait(1):  # short waits: Ctrl+C reaches a waiting main thread on Windows
+            pass
+    except KeyboardInterrupt:
         pass
+
+
+def _enter() -> None:
+    import sys
+
+    try:
+        line = sys.stdin.readline()
+    except (OSError, ValueError, RuntimeError):
+        return
+    if line:  # "" = no console to read from (a closed or redirected stdin): keep serving
+        STOP.set()

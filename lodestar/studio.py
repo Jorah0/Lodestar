@@ -35,8 +35,10 @@ _AGAIN = False
 
 
 def meta() -> dict:
+    from .util import read_shared
+
     try:
-        return json.loads(META.read_text(encoding="utf-8"))
+        return json.loads(read_shared(META) or "{}")
     except (OSError, ValueError):
         return {}
 

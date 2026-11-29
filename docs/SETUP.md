@@ -373,7 +373,7 @@ shortcut, a new launcher) only reach your PC when you re-run it.
 |---|---|
 | `Python 3.11+ is required: https://www.python.org/downloads/` | Install Python 3.11+ and open a new PowerShell window so `python` is found, then run the installer again. |
 | `Python 3.11+ is required (found Python 3.x.y)` | An older Python comes first on your PATH. Install 3.11+ and make sure `python --version` shows it. |
-| `lodestar.exe is running (a Lodestar/jobbot window or monitor loop is open). Close it and run the installer again.` | Close the Lodestar window, the Lodestar monitor window and any console running a `lodestar` command. A scheduled task run that is in progress also counts: wait a minute and retry. |
+| `lodestar.exe is running (a Lodestar/jobbot window or monitor loop is open). Quit it (Setup > Updates > Quit Lodestar; closing the window only minimizes it) and run the installer again.` | Quit Lodestar (Setup > Updates > Quit Lodestar), close the Lodestar monitor window and any console running a `lodestar` command. A scheduled task run that is in progress also counts: wait a minute and retry. |
 | pip errors during `[1/6]` | Usually no internet or a proxy. Fix the connection and run the installer again; it picks up where it stopped. |
 | Shortcut opens and closes at once | Run `.venv\Scripts\lodestar.exe desktop` in PowerShell from the install folder to read the error, then `.venv\Scripts\lodestar.exe doctor`. |
 
@@ -542,8 +542,8 @@ To check a development install, run the offline unit tests (pytest is not used):
 ### Missing packages install themselves (`lodestar deps`)
 
 In a source install, Lodestar installs a missing extra when you need it: `lodestar desktop` installs pywebview before
-it opens the window (on failure it opens the browser, as before), and Start on the apply agent (or `lodestar apply-agent
-run`) installs Playwright. Only the specs `pyproject.toml` declares are installed (`pip install
+it opens the window (on failure it opens the browser, as before, and tries again a day later), and *Install the apply
+agent* in a job's drawer (or `lodestar apply-agent run`) installs Playwright. One install runs at a time. Only the specs `pyproject.toml` declares are installed (`pip install
 --disable-pip-version-check <specs>` into the interpreter Lodestar runs on, no console window, log in
 `logs\deps.log` under your data folder), and only into a virtual environment: on a system Python Lodestar prints the
 exact command for you to run instead. It never runs `playwright install`: the agent drives your installed Edge or
@@ -555,7 +555,7 @@ lodestar deps install --extra desktop  # install one; no --extra = the core depe
 ```
 
 The standalone exe never installs packages: it has no pip, and its packages (core + desktop) are fixed when it is
-built. If one is missing there, rebuild it (`scripts\build_exe.ps1 -Force` or `install.ps1 -Exe`). `lodestar doctor`
+built (the apply agent and Model lab training need the source install). If one is missing there, rebuild it (`scripts\build_exe.ps1 -Force` or `install.ps1 -Exe`). `lodestar doctor`
 lists missing extras on its `extras` row.
 
 ### Running `lodestar` commands
@@ -647,7 +647,7 @@ and the Start Menu folder, `.venv`, and the build output (`build\`, `dist\`, `lo
 
 | How | Command | What runs | Stop it |
 |---|---|---|---|
-| Desktop app (recommended) | `lodestar desktop` (the **Lodestar** shortcut) | The UI in its own window (Edge WebView2), the server and the monitor loop in one process. Port: the first free one from 8765. Its close button minimizes it to the taskbar (pref `close_to_taskbar`; pref `start_on_boot` opens it minimized when you sign in to Windows). | Setup > Updates > **Quit Lodestar** (or turn `close_to_taskbar` off and close the window). |
+| Desktop app (recommended) | `lodestar desktop` (the **Lodestar** shortcut) | The UI in its own window (Edge WebView2), the server and the monitor loop in one process. Port: the first free one from 8765. One window per data folder: starting it again shows that window (Windows). Its close button minimizes it to the taskbar (Windows; pref `close_to_taskbar`; pref `start_on_boot` opens it minimized when you sign in to Windows). | Setup > Updates > **Quit Lodestar** (or turn `close_to_taskbar` off and close the window). |
 | App in the browser | `lodestar app` | The monitor loop in the background and the UI in your browser, on port 8765. | Ctrl+C in its console. |
 | UI only | `lodestar ui` | The UI on http://127.0.0.1:8765, no monitor loop. | Ctrl+C. |
 | Loop only | `lodestar run` (the **Lodestar monitor** shortcut) | The monitor loop in a console, every 30 minutes by default. No UI. | Ctrl+C or close the console. |
@@ -676,7 +676,7 @@ lodestar run     [--every 30] [--days 2] [--followup N] [--no-email] [--no-updat
 
 What you should see:
 
-- `lodestar desktop` prints `Lodestar desktop on http://127.0.0.1:8765  (close the window to stop)` and opens the
+- `lodestar desktop` prints `Lodestar desktop on http://127.0.0.1:8765  (Setup > Updates > Quit Lodestar stops it)` and opens the
   window. The top bar shows `monitor loop: every 30 min · last cycle HH:MM · N runs`.
 - `lodestar app` prints `monitor loop running every 30 min` and `Lodestar ui at http://127.0.0.1:8765  (Ctrl-C to stop)`.
 - `lodestar run` prints `--- lodestar cycle HH:MM ---` each cycle, followed by each step's result (for example
@@ -1309,22 +1309,28 @@ any of them, and your phone cannot open them.
   a run here measures them; the curated list is marked as checked from memory, not online.
 - **Design your model**: use an existing model as is (with your examples), fine-tune it (LoRA / QLoRA; name the
   Hugging Face checkpoint the Ollama model came from), or create one from scratch (layers, width, heads, context; the
-  exact parameter count is shown). Each save is a new revision; *Preflight* lists every gate with its fix.
+  exact parameter count is shown). Each save is a new selection; *Preflight* lists every gate with its fix. Training
+  needs the source install: the standalone exe carries neither Python nor the training worker.
 - **Learning**: *Teach from my decisions* asks your primary premium AI (never Ollama) to explain the jobs you pursued
   or passed on. Your decision stays the answer; an explanation that disagrees is flagged and must be edited or
   rejected. Accepted examples teach the local model. Decisions held out for evaluation are never used for teaching.
   Your salary floor, private answers and EEO answers never reach the teacher or the training set.
 - **Candidates**: a build goes live only when it beats the current model on held-out decisions; the old model is kept
-  so *Roll back* restores it. While a lab release is live, the daily job-model rebuild leaves it alone.
+  so *Roll back* restores it (its build record too). About a quarter of your decisions, chosen once by their id, is
+  held out: a decision never moves between the two sets, and one a model gave no score for counts against it. While
+  a lab release is live, the daily job-model rebuild leaves it alone.
 - **Training**: *Set up the training environment* installs CUDA PyTorch, Transformers, PEFT and TRL (several GB)
   into `~/.lodestar/train-env` (never inside Lodestar, never in backups). Jobs run one at a time on the GPU with no
-  keys or passwords in their environment; pause or cancel them from the tab. To turn a trained model into an Ollama
+  keys or passwords in their environment; pause, resume or cancel them from the tab. To turn a trained model into an Ollama
   model, set `LLAMA_CPP_DIR` (in `.env`) to a llama.cpp folder containing `convert_hf_to_gguf.py` and
-  `llama-quantize`; without it, training stops at a merged model and the tab says so.
+  `llama-quantize`; without it, training stops at a merged model and the tab says so (set
+  it and press Build again: the finished training is exported, not repeated).
 - **Evidence**: *Publish my tracked jobs as evidence* turns your tracked jobs and profile facts into versioned records,
-  each with what it may be used for; *Retract* removes one from answers and the next training set.
-- **Media generation**: finds ComfyUI and LocalAI running on this computer (loopback only) and runs image or speech
-  jobs there on your click; outputs go to `~/.lodestar/media/` (not backed up).
+  each with what it may be used for; *Retract* takes a job out of everything the local model learns
+  from and out of the next training set, and publishing again never brings a retracted record back. A profile fact also
+  has to go under Profile (remove it, or mark it disputed): the model's background is your profile itself.
+- **Media generation**: finds ComfyUI and LocalAI running on this computer (loopback only). The tab has no form to
+  start an image or speech job yet.
 
 ### Choose models, the default provider and council providers
 

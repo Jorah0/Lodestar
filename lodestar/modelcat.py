@@ -115,29 +115,44 @@ def ollama_variants() -> tuple[list[dict], str | None]:
     except (Exception, SystemExit) as e:
         return [], f"Ollama not reachable ({type(e).__name__})"
     out = []
-    for m in tags:
-        name = m.get("name") or m.get("model") or ""
-        d, digest = m.get("details") or {}, m.get("digest")
-        show = _SHOW.get(digest) if digest else None
-        if show is None:
-            try:
-                show = _post("/api/show", {"model": name})
-                if digest:
-                    _SHOW[digest] = show
-            except (Exception, SystemExit):
-                show = {}
-        arch, ctx = arch_from_show(show)
-        sd = show.get("details") or d
-        fam = d.get("family") or sd.get("family")
-        prov = {"size_gib": "local", "quant": "local", "params_b": "local", "context_max": "local" if ctx else "unknown",
-                "arch": "local" if len(arch) == 4 else "unknown"}
-        out.append(variant(id=name, family=fam, name=name, source="ollama", runtime="ollama", digest=digest,
-                           installed=True, params_b=_params(sd.get("parameter_size") or d.get("parameter_size")),
-                           quant=sd.get("quantization_level") or d.get("quantization_level"),
-                           size_gib=round((m.get("size") or 0) / GIB, 2) or None, context_max=ctx, arch=arch,
-                           task="embedding" if "embed" in name.lower() or "bert" in str(fam).lower() else "text",
-                           outputs=["embedding"] if "embed" in name.lower() else ["text"], provenance=prov))
+    for m in tags if isinstance(tags, list) else []:
+        try:
+            if v := _ollama_variant(m):
+                out.append(v)
+        except (AttributeError, TypeError, ValueError, KeyError):  # one odd entry never hides the rest
+            continue
     return out, None
+
+
+def _ollama_variant(m: dict) -> dict | None:
+    """One /api/tags entry as a variant; None for Lodestar's own models (never a base to build on)."""
+    name = m.get("name") or m.get("model") or ""
+    if name.split(":")[0] == "lodestar-jobs" or not name:
+        return None
+    d, digest = m.get("details") or {}, m.get("digest")
+    show = _SHOW.get(digest) if digest else None
+    if show is None:
+        try:
+            show = _post("/api/show", {"model": name})
+            if digest:
+                _SHOW[digest] = show
+        except (Exception, SystemExit):
+            show = {}
+    show = show if isinstance(show, dict) else {}
+    try:
+        arch, ctx = arch_from_show(show)
+    except (AttributeError, TypeError, ValueError):  # figures it cannot read: an unknown architecture, not a hidden model
+        arch, ctx = {}, None
+    sd = show["details"] if isinstance(show.get("details"), dict) else d
+    fam = d.get("family") or sd.get("family")
+    prov = {"size_gib": "local", "quant": "local", "params_b": "local", "context_max": "local" if ctx else "unknown",
+            "arch": "local" if len(arch) == 4 else "unknown"}
+    return variant(id=name, family=fam, name=name, source="ollama", runtime="ollama", digest=digest,
+                   installed=True, params_b=_params(sd.get("parameter_size") or d.get("parameter_size")),
+                   quant=sd.get("quantization_level") or d.get("quantization_level"),
+                   size_gib=round((m.get("size") or 0) / GIB, 2) or None, context_max=ctx, arch=arch,
+                   task="embedding" if "embed" in name.lower() or "bert" in str(fam).lower() else "text",
+                   outputs=["embedding"] if "embed" in name.lower() else ["text"], provenance=prov)
 
 
 def _db():
@@ -353,7 +368,7 @@ def _rank(v: dict, q: str) -> int | None:
     if ql in {v["id"].lower(), str(v["name"]).lower(), *(a.lower() for a in v.get("aliases") or [])}:
         return 0
     hay = " ".join(str(x) for x in [v["id"], v["name"], *(v.get("aliases") or []), v.get("publisher") or "",
-                                    v.get("family") or "", v.get("specialization") or "", v.get("task") or "",
+                                    v.get("family") or "", v.get("specialization") or "", v.get("task") or "", v.get("quant") or "",
                                     *(v.get("tags") or [])]).lower()
     toks = ql.split()
     if all(t in hay for t in toks):

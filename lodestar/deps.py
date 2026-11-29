@@ -5,10 +5,12 @@ import datetime
 import importlib.util
 import re
 import sys
+import time
 import tomllib
 from pathlib import Path
 
 from . import config, updater
+from .util import run_lock
 
 PYPROJECT = Path(__file__).resolve().parent.parent / "pyproject.toml"  # the exe bundles it at its root (build_exe.ps1)
 LOG = config.HOME / "logs" / "deps.log"
@@ -40,9 +42,22 @@ def frozen() -> bool:
 def missing(extra: str | None = None) -> list[str]:
     """The specs of `extra` (None = the core dependencies) whose module is not importable. find_spec only: nothing is
     imported (every name here is top level)."""
+    if not REQUIREMENTS:  # a site-packages install: no pyproject.toml beside it, so nothing to compare with
+        return []
     if (extra or "core") not in REQUIREMENTS:
-        raise SystemExit(f"unknown extra {extra!r}: one of {', '.join(REQUIREMENTS) or '(pyproject.toml not found)'}")
+        raise SystemExit(f"unknown extra {extra!r}: one of {', '.join(REQUIREMENTS)}")
     return [s for s in REQUIREMENTS[extra or "core"] if importlib.util.find_spec(module_of(s)) is None]
+
+
+def _failed(extra: str | None) -> Path:
+    return LOG.parent / f"deps-{extra or 'core'}.failed"
+
+
+def due(extra: str) -> bool:
+    """`extra` misses something and its last install did not just fail: start-up tries at most once a day (offline, pip
+    can take minutes, and no window is up yet). `lodestar deps install` always tries."""
+    f = _failed(extra)
+    return bool(missing(extra)) and not (f.is_file() and time.time() - f.stat().st_mtime < 86400)
 
 
 def _shown(cmd: list[str]) -> str:
@@ -63,11 +78,15 @@ def ensure(extra: str | None = None, auto: bool = True) -> dict:
         return out | {"error": f"Lodestar installs only into a virtual environment, never the system Python; run: {_shown(cmd)}"}
     if not auto:
         return out | {"error": f"missing {', '.join(miss)}; run: {_shown(cmd)}"}
-    try:
-        code, so, se = updater._proc(cmd, config.HOME, 900)  # hidden (NO_WINDOW), tree-killed on the timeout
-    except SystemExit as e:
-        code, so, se = -1, "", str(e)
     LOG.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with run_lock("deps"):  # one pip at a time in this environment (a second launch, a second click)
+            try:
+                code, so, se = updater._proc(cmd, config.HOME, 900)  # hidden (NO_WINDOW), tree-killed on the timeout
+            except SystemExit as e:
+                code, so, se = -1, "", str(e)
+    except SystemExit as e:  # the lock is held
+        return out | {"error": str(e)}
     with LOG.open("a", encoding="utf-8") as f:
         f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S} {_shown(cmd)} -> exit {code}\n{so}{se}\n")
     importlib.invalidate_caches()
@@ -75,4 +94,7 @@ def ensure(extra: str | None = None, auto: bool = True) -> dict:
     out["installed"] = [s for s in miss if s not in out["missing"]]
     if code or out["missing"]:
         out["error"] = f"pip install failed (exit {code}); see {LOG}"
+        _failed(extra).touch()
+    else:
+        _failed(extra).unlink(missing_ok=True)
     return out

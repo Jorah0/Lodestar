@@ -4,6 +4,7 @@ in flight) and desktop.relaunch. Throwaway repos from test_pass16_update.Base; t
 runs the real one)."""
 import http.client
 import json
+import os
 import sys
 import time
 import unittest
@@ -99,7 +100,7 @@ class Routes(Base):
         web.RESTART = lambda: calls.append(1)
         self.assertTrue(self.req("GET", "/api/update/status")[1]["restart"])
         lock = HOME / ".email.lock"
-        lock.write_text("1", encoding="utf-8")
+        lock.write_text(str(os.getpid()), encoding="utf-8")  # a live holder (a dead one's lock is taken over)
         try:
             code, r = self.req("POST", "/api/update/restart", {})
         finally:

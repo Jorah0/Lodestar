@@ -562,6 +562,11 @@ def _do(action: str, p: dict):
         case "research":
             out = extras.research(job, prov)
             return {"path": str(out), "text": out.read_text(encoding="utf-8"), "docs": _docs(job)}
+        case "apply_install":  # Fill application's first click when Playwright is missing: pip, as a task (minutes)
+            from . import apply_agent
+
+            apply_agent.install_playwright()
+            return {"available": apply_agent.available()}
         case "lab":  # {op, ...}: Model lab (pass 59, modellab.do): hardware, catalog, design, learning, training, releases
             from . import modellab
 
@@ -1129,11 +1134,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
-        if n > MAX_BODY:  # read nothing: a huge claim would allocate it or block this thread
+        if not 0 <= n <= MAX_BODY:  # read nothing: a huge claim would allocate it, a negative one reads to the end
             raise ValueError(f"request body too large (over {MAX_BODY // 1_000_000} MB)")
         if n and "application/json" not in (self.headers.get("Content-Type") or ""):
             raise ValueError("POST bodies must be application/json")  # no-preflight text/plain posts carry no weight
-        return json.loads(self.rfile.read(n) or b"{}") if n else {}
+        p = json.loads(self.rfile.read(n) or b"{}") if n else {}
+        if not isinstance(p, dict):  # every route reads fields from it
+            raise ValueError("send a JSON object")
+        return p
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -1345,9 +1353,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path.startswith("/api/tasks/"):
                 self._json(TASKS.get(path.split("/")[3], {"status": "unknown"}))
             elif path == "/api/profile":  # base: the stale-check token POST /api/profile hands back
-                from .profile import master_base
+                from .profile import master_base, master_text
 
-                text = PROFILE.read_text(encoding="utf-8") if PROFILE.is_file() else ""
+                text = master_text()
                 self._json({"text": text, "base": master_base(text)})
             elif path == "/api/profile/imports":  # staged imports waiting for review
                 from .profile import pending_imports
@@ -1412,6 +1420,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({k: v for k, v in extras.autofill_data().items() if k != "answers"})
             else:
                 self._json({"error": "not found"}, 404)
+        except (SystemExit, ValueError, OverflowError) as e:  # an unknown id, a bad parameter: said, not a server error
+            self._json({"error": str(e) or "not found"}, 400)
         except BaseException as e:
             self._json({"error": str(e)}, 500)
 
@@ -1443,6 +1453,8 @@ class Handler(BaseHTTPRequestHandler):
                                   | {"version": __version__})
             except SystemExit as e:
                 return self._json({"error": str(e)}, 403)
+            except OSError:  # extension.json stays busy: the code was not used up
+                return self._json({"error": "Lodestar could not save the pairing just now: try the same code again"}, 503)
         port = self.server.server_address[1]  # the port we listen on: a relay on another port fails the signature
         eid = extension.verify(self.headers.get("X-Lodestar-Ext"), origin, "POST", port, path, raw)
         if not eid:
@@ -2091,7 +2103,8 @@ class Handler(BaseHTTPRequestHandler):
             # "key" is a secret only on /api/keys/ (an AI key); /api/prefs uses it for the preference name, which an
             # error message must still show
             names = ("password", "value", "client_secret") + (("key",) if path.startswith("/api/keys/") else ())
-            self._json({"error": connections.redact(str(e), *(str(q.get(k) or "") for k in names))}, 400)
+            said = f"missing field: {e.args[0]}" if isinstance(e, KeyError) and e.args else str(e)
+            self._json({"error": connections.redact(said, *(str(q.get(k) or "") for k in names))}, 400)
 
 
 PAIR_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">

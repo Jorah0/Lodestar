@@ -47,7 +47,7 @@ try {
   & $py -m pip install --quiet --disable-pip-version-check pyinstaller
   if ($LASTEXITCODE -ne 0) { throw "pip could not install PyInstaller (exit $LASTEXITCODE)" }
   $tmp = Join-Path $root "build\exe-new"
-  & $py -m PyInstaller --noconfirm --onefile --distpath $tmp --name lodestar --add-data "lodestar/static;lodestar/static" --add-data "lodestar/data;lodestar/data" --add-data "assets;assets" --add-data "pyproject.toml;." --collect-all keyring --collect-all docx --collect-all webview --icon (Join-Path $root "assets\lodestar.ico") (Join-Path $root "lodestar\__main__.py") | Out-Null
+  & $py -m PyInstaller --noconfirm --onefile --hide-console hide-early --distpath $tmp --name lodestar --add-data "lodestar/static;lodestar/static" --add-data "lodestar/data;lodestar/data" --add-data "assets;assets" --add-data "pyproject.toml;." --collect-all keyring --collect-all docx --collect-all webview --icon (Join-Path $root "assets\lodestar.ico") (Join-Path $root "lodestar\__main__.py") | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed (exit $LASTEXITCODE)" }
   if ((Get-BundleRev) -ne $rev) { throw "the checkout moved during the build; the new exe was discarded (the next commit rebuilds)" }
   if (git -C $root status --porcelain -- $bundled) { $rev = "$rev-dirty" }  # built with uncommitted edits

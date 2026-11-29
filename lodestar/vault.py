@@ -37,7 +37,7 @@ CHUNK = 1000  # ponytail: Windows Credential Manager caps a blob at 2560 bytes (
 
 def _index() -> dict:
     try:
-        return json.loads(INDEX.read_text()) if INDEX.is_file() else {}
+        return json.loads(util.read_shared(INDEX) or "{}")
     except ValueError:  # a corrupt name index must not break /api/state (the whole page); the secrets stay in the keyring
         return {}
 

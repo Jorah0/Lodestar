@@ -329,7 +329,7 @@ class Busy(Home):
             db.decide_pending(pid, "rejected", "test")
             db.release()
         lock = self.home / ".email.lock"
-        lock.write_text("1", encoding="utf-8")
+        lock.write_text(str(os.getpid()), encoding="utf-8")  # a live holder (a dead one's lock is taken over)
         try:
             self.busy("another email run is in progress")
         finally:

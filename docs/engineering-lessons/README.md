@@ -52,3 +52,5 @@ Approved by: <name, when adopted>
 | [0009](0009-deny-lists-need-a-sweep.md) | A hand-kept deny list misses routes: a test sweeps the code for the effect | test (`test_phone`) | proposed |
 | [0010](0010-docs-need-the-escape-check-too.md) | The heredoc escape rule (0001) misses documentation: Markdown is never compiled, so check docs for control characters too | test (proposed, `test_pass16_audit_b.Hygiene`) | proposed |
 | [0011](0011-a-red-verify-must-not-be-committed.md) | A safety guard was stubbed out and committed while verify was red | hook (proposed, `.githooks/pre-commit`) | proposed |
+| [0012](0012-busy-is-not-missing-or-corrupt.md) | A file another thread is replacing is busy, not missing or corrupt: loaders read through `util.read_shared` | test (`test_run_review`) + rule (CLAUDE.md) | proposed |
+| [0013](0013-fakes-come-from-the-real-producer.md) | A fake with a shape no producer emits proves nothing; a page change needs the full verify | test (`test_run_review`) + rule (CLAUDE.md) | proposed |

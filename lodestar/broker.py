@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import uuid
 from datetime import datetime, timezone
 
@@ -159,6 +160,24 @@ def retract(workspace: str, evidence_id: str, event_id: str | None = None) -> di
                          event_id=event_id), None)
 
 
+def user_event() -> str:
+    """The event id of a retraction you made (an adapter's own retractions carry a plain one)."""
+    return f"user:{uuid.uuid4().hex}"
+
+
+def user_retracted(workspace: str = "me") -> set[str]:
+    """Evidence ids you retracted: publish never brings them back, and no model learns from them (jobmodel.decisions).
+    Read-only and schema-tolerant: called from readers that may run before the lab was ever opened."""
+    try:
+        rows = db.con().execute("SELECT event FROM ev_outbox WHERE event_id LIKE 'user:%'").fetchall()
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):  # locked, disk error: never "nothing was retracted"
+            raise
+        return set()
+    ev = [json.loads(r["event"]) for r in rows]
+    return {e["evidence_id"] for e in ev if e.get("workspace_id") == workspace}
+
+
 def ingest(event: dict, body: dict | None = None) -> dict:
     """An event from a provider that minted its own revision (delivery may repeat or arrive late).
     -> {status ok|duplicate|stale, ...}; an invalid event raises ValueError."""
@@ -287,9 +306,11 @@ def publish(adapter: str, workspace: str = "me") -> dict:
         p = policy(pid)
         if p is None or p["flags"] != {k: bool(flags.get(k)) for k in PURPOSES} or p["provider"] != provider:
             set_policy(pid, provider, flags)
-    seen, up, same = set(), 0, 0
+    seen, up, same, yours = set(), 0, 0, user_retracted(workspace)
     for eid, source, pid, body in read(workspace):
         seen.add(eid)
+        if eid in yours:  # you retracted it: gone for good
+            continue
         r = _con().execute("SELECT body, state, policy_id FROM evidence WHERE workspace=? AND evidence_id=? "
                            "ORDER BY revision DESC LIMIT 1", (workspace, eid)).fetchone()
         if r is not None and r["state"] == "current" and r["policy_id"] == pid and \

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 TABS = ("home", "inbox", "mail", "board", "contacts", "search", "careers", "monitor", "profile", "studio", "answers",
-        "coach", "ideas", "insights", "accounts", "tools", "setup")
+        "coach", "ideas", "insights", "accounts", "lab", "tools", "setup")
 PROFILE_MD = """# Jamie Rivera
 Austin, TX | jamie@example.org
 
@@ -74,8 +74,11 @@ def seed() -> dict:
 def main(out: str) -> None:
     from playwright.sync_api import sync_playwright
 
-    from . import web
+    from . import modelcat, web
 
+    def off(*a, **k):
+        raise ConnectionRefusedError("the page check asks nothing outside itself")
+    modelcat._get = modelcat._post = off  # the Model lab lists the local Ollama's models: not yours, and not a network call
     ids = seed()
     srv = web.start_server(0)
     base = f"http://127.0.0.1:{srv.server_address[1]}"

@@ -68,9 +68,9 @@ class Learn(Base):
         self.assertEqual(rows[f"job:{b}"]["label"], "pursued")
         self.assertEqual(rows[f"job:{c}"]["label"], "passed")
         self.assertEqual(rows[f"proposal:{pid}"]["title"], "Night Cashier")
-        learn, held = jobmodel.split(list(range(10)))
-        self.assertEqual(held, [3, 7])
-        self.assertEqual(len(learn) + len(held), 10)
+        learn, held = jobmodel.split([{"id": f"job:{i}"} for i in range(12)])
+        self.assertEqual(len(learn) + len(held), 12)
+        self.assertTrue(held and not {r["id"] for r in learn} & {r["id"] for r in held})
         text = jobmodel.messages()[0]["content"]
         self.assertIn("Built pipelines", text)
         self.assertIn("Target roles: Data Engineer", text)
@@ -80,7 +80,7 @@ class Learn(Base):
 
 class Build(Base):
     def test_build_once_skip_when_unchanged_and_rebuild_on_change(self):
-        with self.ollama():
+        with self.ollama(), patched(jobmodel, _held=lambda i: False):  # the new decision is one the model learns
             r = jobmodel.build()
             self.assertTrue(r["changed"])
             path, body = self.posts[0]
@@ -152,7 +152,7 @@ class Evaluate(Base):
 
         def scores(model, held):
             return good if model == "lodestar-jobs" else {"r3": 40, "r7": 60}
-        with patched(jobmodel, decisions=lambda: rows, _scores=scores):
+        with patched(jobmodel, decisions=lambda: rows, _scores=scores, _held=lambda i: i in ("r3", "r7")):
             out = jobmodel.evaluate()
         self.assertEqual(out["models"]["lodestar-jobs"]["accuracy"], 1.0)
         self.assertEqual(out["models"]["llama3.2:latest"]["accuracy"], 0.0)

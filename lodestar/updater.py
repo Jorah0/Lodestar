@@ -99,7 +99,8 @@ def _others() -> str | None:
             continue
         if _alive(pid, since):
             return (f"another Lodestar process is running (pid {pid}: the app, the desktop window or the loop); "
-                    "update from that window, or close it first")
+                    "update from that window, or end it first (Setup > Updates > Quit Lodestar; closing the window only "
+                    "minimizes it)")
         f.unlink(missing_ok=True)  # ended without unregistering (killed, os._exit)
     return None
 
@@ -200,6 +201,8 @@ def busy(include_update: bool = False) -> str | None:
     """Why an update (or, with include_update, a Restart) must wait: a mail scan (util.run_lock files), an Inbox send
     claimed and running, or a background action of this process (web TASKS). apply() leaves include_update off: it
     holds the update lock itself. None when nothing is in flight."""
+    from .util import lock_abandoned
+
     if include_update and (why := updating()):
         return why
     for lock in HOME.glob(".*.lock"):
@@ -208,7 +211,7 @@ def busy(include_update: bool = False) -> str | None:
             fresh = time.time() - lock.stat().st_mtime < 1800  # run_lock's own stale limit
         except FileNotFoundError:
             continue
-        if fresh and name != "update":
+        if fresh and name != "update" and not lock_abandoned(lock):
             return f"another {name} run is in progress"
     if db.list_pending("running"):
         return "an Inbox action is being sent"
@@ -349,7 +352,13 @@ def _gate(repo: Path) -> None:
     import re
 
     # code not yet trusted: no secret-named variables from this process, and (below) never your data folder or keyring
-    env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|AUTH|COOKIE", k, re.I)}
+    SECRET = re.compile(r"KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|AUTH|COOKIE", re.I)
+    env = {k: v for k, v in os.environ.items() if not SECRET.search(k)}
+    if (repo / ".env").is_file():  # the child's config loads it with setdefault: a blank value set here wins
+        for line in (repo / ".env").read_text(encoding="utf-8", errors="replace").splitlines():
+            k, eq, _ = line.partition("=")
+            if eq and SECRET.search(k) and not k.strip().startswith("#"):
+                env[k.strip()] = ""
     env |= {"PYTHONDONTWRITEBYTECODE": "1"}  # no __pycache__ left behind to make the tree look dirty
     with tempfile.TemporaryDirectory(prefix="lodestar-update-gate-", ignore_cleanup_errors=True) as home:
         env |= {"LODESTAR_HOME": home, "LODESTAR_VAULT_SERVICE": ""}  # "": the temp home's own keyring namespace

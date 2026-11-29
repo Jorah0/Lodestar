@@ -51,6 +51,7 @@ function go(tab) {
   if (tab === 'lab') labLoad();
 }
 
+const tooBig = (f, hint = '') => f.size > 15_000_000 && (toast(`${f.name} is larger than 15 MB${hint}`, 'err'), true);  // the server's own limit: a huge body is cut off unread
 /* ---- background tasks ---- */
 async function run(action, params, done, btn, fail) {  // fail(error): the caller also shows a refusal in place
   const had = btn && document.activeElement === btn;  // disabling a focused button drops focus to the page
@@ -60,10 +61,14 @@ async function run(action, params, done, btn, fail) {  // fail(error): the calle
     btn.disabled = false; btn.textContent = btn.dataset.label;
     if (had && btn.isConnected && (!document.activeElement || document.activeElement === document.body)) btn.focus();  // keyboard users keep their place
   };
-  const { task, error } = await api(action.startsWith('/') ? action : '/api/run/' + action, params);  // or a route that starts a task
+  const lost = e => ({ error: `Lodestar did not answer (${e.message}). Is it still running? A very large file is refused too.` });
+  const { task, error } = await api(action.startsWith('/') ? action : '/api/run/' + action, params).catch(lost);  // or a route that starts a task
   if (error) { finish(); fail && fail(error); return toast('error: ' + error, 'err'); }
+  let missed = 0;
   const poll = async () => {
-    const t = await api('/api/tasks/' + task);
+    let t;
+    try { t = await api('/api/tasks/' + task); missed = 0; }
+    catch (e) { if (++missed < 5) return setTimeout(poll, 1200); t = { status: 'error', ...lost(e) }; }
     if (t.status === 'running') return setTimeout(poll, 1200);
     finish();
     if (t.status === 'error') { fail && fail(t.error); return toast('error: ' + t.error, 'err'); }
@@ -74,7 +79,13 @@ async function run(action, params, done, btn, fail) {  // fail(error): the calle
 
 /* ---- state ---- */
 async function load() {
-  S = await api('/api/state');
+  const next = await api('/api/state').catch(e => ({ error: e.message }));
+  if (next.error) {  // keep what the page shows: an error object in its place broke every tab until a reload
+    toast('could not refresh: ' + next.error, 'err');
+    if (!S) setTimeout(load, 1500);
+    return;
+  }
+  S = next;
   const st = S.stats, pct = x => Math.round(x * 100) + '%';
   $('#stats').innerHTML = `<span>tracked <b>${S.jobs.length}</b></span><span>response <b>${pct(st.response_rate)}</b></span><span>interview <b>${pct(st.interview_rate)}</b></span><span>providers <b>${Object.values(S.providers).filter(Boolean).length}</b></span><span>tokens today <b>${(S.usage_today.input + S.usage_today.output).toLocaleString()}</b></span>`;
   const pill = $('#codesPill'); pill.style.display = S.codes_count ? '' : 'none'; pill.textContent = `Codes (${Number(S.codes_count)})`;
@@ -163,6 +174,9 @@ function fitBadge(j) {
 const GATE_STATE = { met: 'met', not_met: 'not met', unknown: 'unknown (never counted as met)' };
 function applyGroup(j) {  // pass 32: the apply agent from the page (blueprint 2.2 human control); stop mode = you press Submit
   const off = (S.apply || {}).available;  // a string says what is missing (Playwright, a browser): the button says so
+  if (off && S.apply.installable) return `<div class="group" id="jApply"><h4>Apply</h4><div class="row">
+    <button class="b sm" onclick="applyInstall(this)">Install the apply agent</button>
+    <span class="muted">Playwright is missing; this installs it into Lodestar's own environment (about a minute, no browser download).</span></div></div>`;
   if (off) return `<div class="group" id="jApply"><h4>Apply</h4><div class="row"><button class="b sm" disabled>Fill application</button>
     <span class="muted">${esc(off)}</span></div></div>`;
   return `<div class="group" id="jApply"><h4>Apply</h4>
@@ -171,6 +185,7 @@ function applyGroup(j) {  // pass 32: the apply agent from the page (blueprint 2
       <button class="b ghost sm" onclick="applyStop(this)">Stop the agent</button></div>
     <div class="muted" id="jApplyOut" role="status" aria-live="polite">The agent opens the posting's own application page in its own window and fills what it knows; it never submits without your click or approval.</div></div>`;
 }
+function applyInstall(btn) { run('apply_install', {}, r => { toast(r.available || 'the apply agent is ready', r.available ? 'err' : 'ok'); if (!r.available && cur && !drawerDirty()) load().then(() => openJob(cur.job.id)); }, btn); }
 async function applyStart(id, btn) {
   btn.disabled = true;
   const r = await api('/api/apply/start', { ids: [Number(id)], mode: $('#jApplyMode').value });
@@ -661,6 +676,7 @@ async function addContact() {
 }
 function importContacts(btn) {
   const f = $('#ctFile').files[0]; if (!f) return toast('choose your LinkedIn .zip or Connections.csv first', 'err');
+  if (tooBig(f, ': upload Connections.csv alone')) return;
   const rd = new FileReader();
   rd.onload = () => run('contacts_import', { name: f.name, data: rd.result.split(',')[1] }, r => {
     toast(`${r.rows} connection(s): ${r.added} added, ${r.updated} updated, ${r.skipped} unchanged or skipped`, 'ok'); loadContacts();
@@ -1531,6 +1547,7 @@ async function spSave(btn) {
     const r = await api('/api/search/profile', { roles: $('#spRoles').value, location: $('#spLoc').value });
     if (r.error) return toast('error: ' + r.error, 'err');
     SP = r.defaults; $('#sLoc').value = ''; spPaint(); toast('saved to Preferences (private: never sent to employers)', 'ok');
+    if ($('#pText').value === PROFILE_LOADED) loadProfile();  // it wrote profile.md: a stale editor's next Save was refused
   } finally { btn.disabled = false; }
 }
 /* pass 44: search by place. Remote jobs: remote only (open to your country when your profile's place says so, e.g.
@@ -2076,21 +2093,23 @@ function labRenderRel() {
   $('#labRel').innerHTML = `<div>Live: <b>${esc(act ? act.tag : (S?.jobmodel?.built ? 'lodestar-jobs (built from your profile)' : 'none yet'))}</b>${act?.accuracy != null ? ` · held-out accuracy ${esc(act.accuracy)}` : ''}
     ${(r.previous || []).length ? `<button class="b ghost sm" onclick="if(confirm('Put the previous live model back?'))labDo('rollback', {}, this)">Roll back</button>` : ''}</div>`
     + (r.candidates || []).slice().reverse().map(c => { const ev = c.eval;
-      return `<div class="connrow" data-tag="${esc(c.tag)}"><b>${esc(c.tag)}</b> <span class="muted">${esc(c.kind)} · selection #${esc(c.sel_id)} rev ${esc(c.rev)} · ${esc(c.status)}</span>
+      return `<div class="connrow" data-tag="${esc(c.tag)}"><b>${esc(c.tag)}</b> <span class="muted">${esc(c.kind)} · selection #${esc(c.sel_id)} rev ${esc(c.rev)} · ${esc(c.status)}${c.error ? ' · ' + esc(c.error) : ''}</span>
       ${ev ? `<span class="chip">accuracy ${esc(ev.candidate?.accuracy ?? '?')} vs live ${esc(ev.live?.accuracy ?? 'n/a')} (${esc(ev.candidate?.scored ?? 0)} pairs)</span>` : ''}
-      ${['built', 'exported'].includes(c.status) ? `<button class="b ghost sm" onclick="labDo('evaluate', {tag: this.closest('[data-tag]').dataset.tag}, this)">Evaluate</button>` : ''}
+      ${['built', 'exported', 'replaced', 'rolled back'].includes(c.status) ? `<button class="b ghost sm" onclick="labDo('evaluate', {tag: this.closest('[data-tag]').dataset.tag}, this)">Evaluate</button>` : ''}
       ${ev && c.status !== 'live' ? `<button class="b sm" onclick="labDo('promote', {tag: this.closest('[data-tag]').dataset.tag}, this)">Make live</button>` : ''}</div>`; }).join('');
 }
 function labRenderTrain() {
   const e = LAB.env; if (!e) return;
   const pk = e.packages || {}, have = Object.entries(pk).filter(([, v]) => v).map(([k, v]) => `${k} ${v === true ? '' : v}`);
-  $('#labEnv').innerHTML = e.exists ? `Training environment: ${esc(have.join(', ') || 'no packages yet')}${e.cuda ? ' · CUDA ' + esc(e.cuda) : ' · no CUDA'}${e.error ? ' · ' + esc(e.error) : ''}`
+  $('#labEnv').innerHTML = e.exists && !e.checked ? `Training environment: set up; its packages are not checked since Lodestar started. <button class="b ghost sm" onclick="labDo('env', {}, this)">Check it</button>`
+    : e.exists ? `Training environment: ${esc(have.join(', ') || 'no packages yet')}${e.cuda?.available ? ' · CUDA ' + esc(e.cuda.version || '') : ' · no CUDA'}${e.error ? ' · ' + esc(e.error) : ''}`
     + (!pk.torch ? ` <button class="b sm" onclick="labSetup(this)">Finish setting it up</button>` : '')
     : `Not set up. Training needs PyTorch with CUDA, Transformers, PEFT and TRL (several GB) in its own folder. <button class="b sm" onclick="labSetup(this)">Set up the training environment</button>`;
-  $('#labJobs').innerHTML = (LAB.jobs || []).map(j => { const p = j.progress || {};
+  $('#labJobs').innerHTML = (LAB.jobs || []).map(j => { const p = { ...(j.progress?.last || {}), msg: j.progress?.reason || j.progress?.last?.msg };
     return `<div class="connrow"><b>job #${esc(j.id)}</b> ${esc(j.kind)} · ${esc(j.status)} ${p.step != null ? `· step ${esc(p.step)}${p.loss != null ? ' loss ' + esc(Number(p.loss).toFixed(3)) : ''}${p.tok_per_s ? ' · ' + esc(Math.round(p.tok_per_s)) + ' tok/s' : ''}${p.vram_peak_gib ? ' · peak ' + gib(p.vram_peak_gib) + ' GiB' : ''}` : ''} ${p.msg ? `<span class="muted">${esc(p.msg)}</span>` : ''}
       <button class="b ghost sm" onclick="labDo('job_poll', {id: ${Number(j.id)}}, this)">Refresh</button>
-      ${j.status === 'running' ? `<button class="b ghost sm" onclick="labDo('job_pause', {id: ${Number(j.id)}}, this)">Pause</button><button class="b ghost sm" onclick="labDo('job_cancel', {id: ${Number(j.id)}}, this)">Cancel</button>` : ''}</div>`; }).join('');
+      ${j.status === 'running' ? `<button class="b ghost sm" onclick="labDo('job_pause', {id: ${Number(j.id)}}, this)">Pause</button><button class="b ghost sm" onclick="labDo('job_cancel', {id: ${Number(j.id)}}, this)">Cancel</button>` : ''}
+      ${['paused', 'failed'].includes(j.status) ? `<button class="b ghost sm" onclick="labDo('job_resume', {id: ${Number(j.id)}}, this)">Resume</button>` : ''}</div>`; }).join('');
 }
 function labSetup(btn) { if (confirm('Download and install PyTorch (CUDA), Transformers, PEFT and TRL into Lodestar\'s training folder? This is several gigabytes and takes a while.')) labDo('env_setup', {}, btn); }
 function labRenderEv() {
@@ -2385,7 +2404,7 @@ async function setVault() { const r = await api('/api/vault', { name: $('#vName'
 
 /* ---- profile and coach ---- */
 let PROFILE_LOADED = '', PROFILE_BASE = '';  // last text loaded from / saved to disk; its hash (the server's stale check)
-async function loadProfile() { const r = await api('/api/profile'); $('#pText').value = PROFILE_LOADED = r.text; PROFILE_BASE = r.base || ''; }
+async function loadProfile() { const r = await api('/api/profile'); if (r.error) return toast('could not read your profile: ' + r.error, 'err'); $('#pText').value = PROFILE_LOADED = r.text; PROFILE_BASE = r.base || ''; }
 function adjustProfile(btn) {
   const ins = $('#pAdj').value.trim(); if (!ins) return toast('type an instruction first', 'err');
   run('adjust', { text: $('#pText').value, instruction: ins, kind: 'master profile' }, r => { $('#pText').value = r.text; toast('adjusted; review, then Save', 'ok'); }, btn);
@@ -2420,6 +2439,7 @@ const BANK_KINDS = ['experience', 'education', 'projects', 'awards', 'publicatio
 function bankRemoveAt(kind, i) { const label = BANK.labels[kind][i]; bankOp({ op: 'remove_at', kind, index: i, label }, 'removed ' + label); }
 function importToBank(inputId, linkedin, btn) {
   const f = $('#' + inputId).files[0]; if (!f) return toast('choose a file first', 'err');
+  if (tooBig(f)) return;
   const rd = new FileReader();
   rd.onload = () => run('profile_import', { name: f.name, data: rd.result.split(',')[1], linkedin, review: true, ai: $('#pNoAi').checked ? false : undefined }, r => {
     const p = r.pending, todo = p.items.filter(i => i.status !== 'duplicate').length;

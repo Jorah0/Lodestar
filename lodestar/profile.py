@@ -103,11 +103,17 @@ def set_disputed(kind: str, values: list[str], on: bool = True) -> str:
 
 
 def load() -> dict:
+    from .util import read_shared
+
     bank = empty()
-    if BANK.is_file():
+    try:  # busy or unreadable (OSError) is raised: never an empty bank, which the next save would keep
+        raw = read_shared(BANK)
+    except ValueError:  # not UTF-8: as bad as not JSON
+        raw = ""
+    if raw is not None:
         try:
-            data = json.loads(BANK.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:  # set the bad file aside so the next save cannot destroy it
+            data = json.loads(raw)
+        except ValueError as e:  # set the bad file aside so the next save cannot destroy it
             aside = BANK.with_name(f"profile.json.corrupt-{datetime.now():%Y%m%d-%H%M%S}")
             try:
                 os.replace(BANK, aside)
@@ -168,7 +174,9 @@ def is_template(text: str) -> bool:
 
 
 def master_text() -> str:
-    return PROFILE.read_text(encoding="utf-8-sig") if PROFILE.is_file() else ""
+    from .util import read_shared
+
+    return read_shared(PROFILE, "utf-8-sig") or ""
 
 
 def snapshot_master(keep: int = 30) -> Path | None:
@@ -433,7 +441,8 @@ SECTIONS = {
     "references": ("references", "referees"),  # dropped: other people's contact details
     "personal": ("personal", "personal details", "personal information", "personal data"),  # dropped (A.2)
 }
-EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# the local part is bounded: without it a long unbroken run (a pasted blob) cost minutes on every page refresh
+EMAIL_RE = re.compile(r"[\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)+")
 PHONE_RE = re.compile(r"\+?\(?\d[\d\s().-]{7,}\d")
 LINKEDIN_RE = re.compile(r"(?:https?://)?(?:[a-z]{2,3}\.)?linkedin\.com/in/[\w\-%]+/?", re.I)
 GITHUB_RE = re.compile(r"(?:https?://)?(?:www\.)?github\.com/[\w-]+", re.I)

@@ -16,7 +16,7 @@ class SelfCheckPage(unittest.TestCase):
             raise unittest.SkipTest(NO_PLAYWRIGHT)
         rep = selfcheck.page(Path(tempfile.mkdtemp()) / "page.json")
         parts = rep["tabs"] + [{"tab": x["part"], "problems": x["problems"]} for x in rep["extra"]]
-        self.assertEqual(len(rep["tabs"]), 17)
+        self.assertEqual(len(rep["tabs"]), 18)
         self.assertEqual({p["tab"]: p["problems"] for p in parts if p["problems"]}, {})
         self.assertTrue(all(rep["outline"].get(t) for t in ("home", "board", "inbox", "setup")))
 

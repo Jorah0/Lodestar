@@ -1470,6 +1470,8 @@ def cmd_deps(a):
         if r["error"]:
             raise SystemExit(r["error"])
         return print("nothing was missing" if not r["installed"] else f"log: {r['log']}")
+    if not deps.REQUIREMENTS:
+        return print("pyproject.toml is not beside this install: nothing to check (pip manages its packages)")
     for name in [a.extra] if a.extra else deps.REQUIREMENTS:
         m = deps.missing(None if name == "core" else name)
         print(f"{name:<8} {'missing: ' + ', '.join(m) if m else 'ok'}")
@@ -1538,34 +1540,39 @@ def cmd_desktop(a):
 
     pipeline.AUTO = studio.AUTO = True  # question answers resume steps; profile edits rebuild the master resume
 
-    from . import deps
+    from . import desktop
 
-    try:  # pywebview before the window: installed into the venv once; on failure the browser fallback stays
-        if deps.missing("desktop"):
+    if desktop.already_open():  # the close button only minimizes: a second click on the shortcut shows that window
+        return print("Lodestar is already running: its window was brought forward (or opens as soon as it is ready)")
+    from . import deps, updater
+
+    updater.startup()  # first: an interrupted update is rolled back before anything is installed or imported
+    try:  # pywebview before the window: installed into the venv once a day at most; else the browser fallback
+        if deps.due("desktop"):
             r = deps.ensure("desktop")
             print(f"installed {', '.join(r['installed'])}" if r["installed"] else f"desktop window: {r['error']}")
     except (Exception, SystemExit) as e:
         print(f"desktop window: {e}")
 
-    from . import desktop, web
+    from . import web
     from .web import start_server
 
-    from . import connections, updater
-
-    updater.startup()
+    from . import connections
     web.RESTART = desktop.relaunch  # Setup > Updates offers Restart after an update
     web.QUIT = desktop.quit  # Setup > Updates > Quit Lodestar (the close button only minimizes: close_to_taskbar)
     port = a.port or desktop.free_port()
     srv = start_server(port)
+    desktop.announce(port)
     connections.start_checks()  # background, once; never blocks or crashes the window
     _phone_start()  # pass 53: only when its pref is on
     if not a.no_loop:
         a.once = False
         threading.Thread(target=cmd_run, args=(a,), daemon=True, name="lodestar-loop").start()
-    print(f"Lodestar desktop on http://127.0.0.1:{port}  (close the window to stop)")
+    print(f"Lodestar desktop on http://127.0.0.1:{port}  (Setup > Updates > Quit Lodestar stops it)")
     try:
         desktop.open_window(port, minimized=getattr(a, "minimized", False))
     finally:
+        desktop.retire()  # before the server stops: a start from now on waits for this process instead of opening its page
         srv.shutdown()
         from . import labtrain
 
@@ -2275,7 +2282,7 @@ def build() -> argparse.ArgumentParser:
     x.add_argument("--sort", choices=("fit", "new", "salary", "company"), default="fit")
     x.add_argument("--offset", type=int, default=0)
     x = v.add_parser("track-listing", help="add an All jobs listing (id L<n> from jobs all) to the tracker")
-    x.add_argument("id", type=int)
+    x.add_argument("id", type=_listing_id)
     x = v.add_parser("search", help="job APIs: Remotive, Arbeitnow, RemoteOK, HN Who is hiring, Jobicy, "
                                     "Himalayas, We Work Remotely; Adzuna and USAJOBS once their keys are set")
     x.add_argument("query"); x.add_argument("--keywords", help="comma list, must appear in title/desc")
@@ -2804,6 +2811,11 @@ def build() -> argparse.ArgumentParser:
     return ap
 
 
+def _listing_id(s: str) -> int:
+    """12 or L12: `jobs all` prints L<n>."""
+    return int(s[1:] if s[:1] in "Ll" else s)
+
+
 def _review_args(x) -> None:
     x.add_argument("--accept", help="new (new + changed, unflagged), all, none, or item ids like i1,i3: apply now")
     x.add_argument("--take", help="for conflicts: i4=incoming,i7=both (default mine)")
@@ -2843,6 +2855,16 @@ def main(argv=None):
         if e.code not in (None, 0):
             log.get("cli").warning("%s", e.code)
         raise
+    except EOFError as e:
+        log.get("cli").warning("%s", e, exc_info=True)
+        # a prompt (an email address, a client id) with no one to answer: a pipe or a scheduled task
+        raise SystemExit("this command asks for input, and there was none to read: run it in a terminal") from None
+    except ValueError as e:
+        if type(e) is not ValueError:  # a decode or JSON error is a fault, not a message
+            log.get("cli").exception("unhandled error")
+            raise
+        log.get("cli").warning("%s", e, exc_info=True)  # the page answers these as messages too (web: 400)
+        raise SystemExit(str(e)) from None
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError) as e:
         if not e.filename:
             raise

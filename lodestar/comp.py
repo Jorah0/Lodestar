@@ -8,7 +8,9 @@ PATH = HOME / "comp.json"
 
 
 def load() -> dict:
-    return json.loads(PATH.read_text(encoding="utf-8")) if PATH.is_file() else {}
+    from .util import read_shared
+
+    return json.loads(read_shared(PATH) or "{}")
 
 
 def _save(data: dict) -> None:

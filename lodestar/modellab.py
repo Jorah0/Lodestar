@@ -18,7 +18,7 @@ from . import db
 from .config import full_ai_check
 
 MODES = ("existing", "scratch")
-ROUTES = ("inference", "adapter", "full")
+ROUTES = ("inference", "adapter")  # no full fine-tune: the training job is a LoRA
 KV_TYPES = {"f16": 2.0, "q8_0": 1.0, "q4_0": 0.5}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lab_selections(id INTEGER NOT NULL, rev INTEGER NOT NULL, mode TEXT NOT NULL, spec TEXT NOT NULL,
@@ -202,8 +202,9 @@ def assess(sel: dict, snapshot: dict | None = None) -> dict:
             return {"status": "unknown", "reasons": [f"{sel['spec']['variant_id']} is not in the catalog (sync it)"],
                     "budget": bud, "snapshot_at": snap.get("at")}
         op = {"inference": "run", "adapter": "adapter_train", "full": "full_train"}[sel["spec"]["route"]]
-        est = modelcat.estimate(v, {"operation": op, "context": sel["spec"]["num_ctx"],
-                                    "concurrency": sel["spec"]["concurrency"],
+        lora = labtrain.DEFAULTS["lora"]  # training runs its own sequence and microbatch, not the chat context
+        est = modelcat.estimate(v, {"operation": op, "context": sel["spec"]["num_ctx"] if op == "run" else lora["seq"],
+                                    "concurrency": sel["spec"]["concurrency"] if op == "run" else lora["microbatch"],
                                     "kv_bytes": KV_TYPES[sel["spec"]["kv_type"]], "placement": "gpu"})
         params = None
     f = modelcat.fit(est, bud.get("effective_gib"), bud.get("total_gib") or total)
@@ -225,7 +226,8 @@ def preflight(sel_id: int, rev: int | None = None, snapshot: dict | None = None)
     st = a.get("status")
     gate("fits this computer", {"fits": "pass", "incompatible": "fail"}.get(st, "unmeasured"),
          "; ".join(a.get("fit", {}).get("reasons") or a.get("reasons") or []) or str(st),
-         "" if st == "fits" else "lower the context or concurrency, pick a smaller quantization, or a profile with less reserve")
+         "" if st == "fits" else "lower the context or concurrency, pick a smaller quantization, or a profile with less reserve"
+         if st in ("borderline", "incompatible") else "press Check this computer (no GPU memory reading to compare with)")
     training = sel["mode"] == "scratch" or sel["spec"].get("route") in ("adapter", "full")
     if sel["mode"] == "existing":
         v = _variant(sel["spec"]["variant_id"])
@@ -248,14 +250,17 @@ def preflight(sel_id: int, rev: int | None = None, snapshot: dict | None = None)
         gate("runtime", "unmeasured", "a scratch model runs in Ollama once exported (the export job tests it)", "")
     if training:
         env = labtrain.env_status()
-        pk = env.get("packages") or {}
+        pk, cuda = env.get("packages") or {}, bool((env.get("cuda") or {}).get("available"))
+        ok = bool(env.get("exists") and pk.get("torch"))
         gate("training environment", "pass" if ok else "fail",
-             "ready" + (" (CUDA)" if env.get("cuda") else " (no CUDA: CPU only)") if ok else (env.get("error") or "not set up"),
+             "ready" + (" (CUDA)" if cuda else " (no CUDA: CPU only)") if ok else (env.get("error") or "not set up"),
              "" if ok else "Model lab > Training > Set up the training environment")
+        if sel["spec"].get("route") == "full":  # a selection saved before the route was removed
+            gate("route", "fail", "a full fine-tune is not supported", "choose fine-tune an adapter (LoRA)")
         if sel["mode"] == "existing" and ok:  # QLoRA loads the base in 4-bit on the GPU: bitsandbytes + CUDA or it fails
-            q = bool(pk.get("bitsandbytes") and env.get("cuda"))
+            q = bool(pk.get("bitsandbytes") and cuda)
             gate("4-bit fine-tuning (QLoRA)", "pass" if q else "fail",
-                 "bitsandbytes and CUDA present" if q else ("no CUDA GPU in the training environment" if not env.get("cuda")
+                 "bitsandbytes and CUDA present" if q else ("no CUDA GPU in the training environment" if not cuda
                                                            else "bitsandbytes is not installed (no wheel for this Python?)"),
                  "" if q else "Set up the training environment again, or choose an inference-only route")
         n = teacher.stats()["by_split"].get("train", 0)
@@ -357,8 +362,16 @@ def build_candidate(sel_id: int) -> dict:
                                   else sel["spec"]["corpus"]}
         job = labtrain.plan(kind, sel["id"], sel["rev"], spec, dataset_path=ds and ds["path"], dataset_sha=ds and ds["sha"],
                             hyper={"seq": sel["spec"]["context"]} if kind == "scratch" else None)
-        labtrain.start(job["id"])
-        return _update_cand(tag, status="training", job_id=job["id"])
+        if any(o.get("job_id") == job["id"] and o["tag"] != tag and o.get("status") == "training"
+               for o in releases().get("candidates", [])) and job["status"] != "done":
+            raise SystemExit(f"job #{job['id']} already trains this selection: refresh or resume it under Training")
+        if job["status"] != "done":  # already trained (a missing GGUF converter, say): straight to the export
+            labtrain.start(job["id"])
+        c = _update_cand(tag, status="training", job_id=job["id"])
+        if job["status"] == "done":
+            _sync_jobs()
+            c = _cand(tag, releases())
+        return c
     except (Exception, SystemExit) as e:
         _update_cand(tag, status="failed", error=str(e)[:300])
         raise
@@ -382,6 +395,8 @@ def evaluate(tag: str) -> dict:
     if releases().get("active") or jobmodel.built():  # the live model, judged on the same held-out decisions
         try:
             out["live"] = jobmodel.accuracy(jobmodel.NAME)
+            if out["live"].get("accuracy") is None:
+                out["live_error"] = "it answered none of the held-out pairs"
         except SystemExit as e:
             out["live_error"] = str(e)
     _update_cand(tag, eval=out)
@@ -411,14 +426,26 @@ def promote(tag: str, force: bool = False) -> dict:
         live = max(lives) if lives else None
         if live is not None and (cand < live or (cand == live and not force)):
             raise SystemExit(f"the candidate scored {cand} against the live model's {live}: it stays a candidate")
-        prev = None
-        if jobmodel.built() or act:
+        prev, before = None, list(r.get("previous") or [])
+        if before and before[-1].get("pending"):
+            pass  # an earlier try stopped half way: the old weights are saved, and the live tag may be a candidate already
+        elif jobmodel.built() or act:
             r["prev_n"] = int(r.get("prev_n") or len(r.get("previous", []))) + 1
             prev = f"{jobmodel.NAME}:prev-{r['prev_n']}"
             jobmodel.copy(jobmodel.NAME, prev)
-        jobmodel.copy(tag, jobmodel.NAME)
-        if prev:
-            r.setdefault("previous", []).append({"tag": prev, "was": r.get("active"), "at": _utc()})
+            # saved before the live copy: whatever fails next, the old weights are known and their name is never reused
+            r.setdefault("previous", []).append({"tag": prev, "was": r.get("active"), "at": _utc(), "meta": jobmodel.built(),
+                                                 "pending": True})
+            _save_rel(r)
+        try:
+            jobmodel.copy(tag, jobmodel.NAME)
+        except (Exception, SystemExit):
+            if prev:  # nothing changed: no rollback to offer
+                r["previous"] = before
+                _save_rel(r)
+            raise
+        if r.get("previous"):
+            r["previous"][-1].pop("pending", None)
         for o in r.get("candidates", []):
             if o.get("status") == "live":
                 o["status"] = "replaced"
@@ -426,7 +453,7 @@ def promote(tag: str, force: bool = False) -> dict:
         c["status"] = "live"
         _save_rel(r)
         built = jobmodel.built() or {}
-        jobmodel._set_meta(jobmodel.KEY, built | {"built_at": _utc(), "base": c.get("base") or built.get("base"),
+        jobmodel._set_meta(jobmodel.KEY, {"examples": 0, "held": 0} | built | {"built_at": _utc(), "base": c.get("base") or built.get("base"),
                                                   "tag": jobmodel.NAME, "fp": f"lab:{tag}", "promoted_from": tag})
         return r
 
@@ -449,7 +476,24 @@ def rollback() -> dict:
                 c["status"] = "live"
         r["active"] = p.get("was")
         _save_rel(r)
+        # the build record goes back too, or promoted_from would keep the daily rebuild off for good (an entry saved
+        # before "meta" existed: only the marker is corrected)
+        jobmodel._set_meta(jobmodel.KEY, p["meta"] if "meta" in p else
+                           (jobmodel.built() or {"built_at": _utc()}) | {"promoted_from": (p.get("was") or {}).get("tag")})
         return r
+
+
+def live_lost() -> None:
+    """Ollama no longer has lodestar-jobs (jobmodel.forget): no release is live, so none is shown as live."""
+    with _REL_LOCK:
+        r = releases()
+        if not r.get("active"):
+            return
+        r["active"] = None
+        for c in r.get("candidates", []):
+            if c.get("status") == "live":
+                c["status"] = "replaced"
+        _save_rel(r)
 
 
 def help_me_choose(snapshot: dict | None = None, limit: int = 8) -> dict:
@@ -520,6 +564,7 @@ def _jobs() -> list[dict]:
     from . import labtrain
 
     try:
+        labtrain.recover()  # a worker that ended while the app was closed is not shown as running
         return labtrain.jobs()[:20]
     except Exception:
         return []
@@ -534,7 +579,7 @@ def do(op: str, p: dict) -> dict:
     snap = _snapshot()
     match op:
         case "state":
-            out = _hw_part(snap) | _catalog(snap=snap) | status() | {"examples": teacher.examples(limit=60),
+            out = _hw_part(snap) | _catalog(snap=snap) | status() | {"examples": teacher.examples("proposed", 60),
                                                                       "env": labtrain.env_status(cached=True),
                                                                       "jobs": _jobs(), "evidence": _evidence(),
                                                                       "media": _meta(MEDIA_KEY)}
@@ -553,6 +598,8 @@ def do(op: str, p: dict) -> dict:
             return _catalog(str(p.get("q") or ""), str(p.get("view") or "all"), snap)
         case "hf_sync":
             r = modelcat.sync_hf(str(p.get("q") or ""))
+            if r.get("error"):
+                raise SystemExit(str(r["error"]))
             return _catalog(str(p.get("q") or ""), "all", snap) | {"note": f"Hugging Face: {r.get('added', 0)} models listed"}
         case "estimate":
             mode = str(p.get("mode") or "existing")
@@ -581,11 +628,11 @@ def do(op: str, p: dict) -> dict:
             return {"help": help_me_choose(snap or hwprofile.probe())}
         case "teach":
             r = teacher.propose(int(p.get("n") or 8))
-            return {"teacher": teacher.stats(), "examples": teacher.examples(limit=60),
+            return {"teacher": teacher.stats(), "examples": teacher.examples("proposed", 60),
                     "note": f"{r['proposed']} examples to review" + (f" ({r['flagged']} disagree with you)" if r.get("flagged") else "")}
         case "review":
             teacher.review(int(p["id"]), str(p.get("status") or ""), p.get("target"))
-            return {"teacher": teacher.stats(), "examples": teacher.examples(limit=60)}
+            return {"teacher": teacher.stats(), "examples": teacher.examples("proposed", 60)}
         case "dataset":
             d = teacher.dataset("train")
             return {"teacher": teacher.stats(), "note": f"training set: {d['rows']} rows ({d['dropped']} dropped), sha {d['sha'][:12]}"}
@@ -612,12 +659,23 @@ def do(op: str, p: dict) -> dict:
             return {"jobs": _jobs()}
         case "job_cancel":
             labtrain.cancel(int(p["id"]))
-            return {"jobs": _jobs()}
+            _sync_jobs()
+            return {"jobs": _jobs(), "releases": releases()}
+        case "job_resume":  # a paused or failed job starts again (a training job from its last checkpoint)
+            labtrain.start(int(p["id"]))
+            with _REL_LOCK:  # its candidate waits for it again (a failed one was marked so and is no longer followed)
+                r = releases()
+                for c in r.get("candidates", []):
+                    for key, st in (("export_job_id", "exporting"), ("job_id", "training")):
+                        if c.get(key) == int(p["id"]) and c.get("status", "").startswith(st):
+                            c["status"] = st
+                _save_rel(r)
+            return {"jobs": _jobs(), "releases": releases()}
         case "ev_publish":
             r = broker.publish("owner")
             return {"evidence": _evidence(), "note": f"published {r.get('upserted', 0)} new or changed records, {r.get('retracted', 0)} retracted"}
         case "ev_retract":
-            broker.retract("me", str(p["evidence_id"]))
+            broker.retract("me", str(p["evidence_id"]), event_id=broker.user_event())
             return {"evidence": _evidence()}
         case "media_probe":
             m = _media(media.probe())
@@ -694,7 +752,7 @@ def _sync_jobs_locked() -> None:
             c["status"], changed = f"{c['status']} {j['status']}", True
         elif j.get("status") == "done" and c["status"] == "training":
             # training finished: export it (merge the adapter, convert to GGUF, `ollama create <tag>`)
-            out = labtrain.job_dir(j)
+            out = labtrain.job_dir(j) / "out"  # where the worker writes (labtrain.start: out_dir)
             spec = ({"model": str(out / "model")} if c["kind"] == "scratch" else
                     {"base": j["plan"]["spec"].get("base"), "revision": j["plan"]["spec"].get("revision"),
                      "adapter": str(out / "adapter")})
@@ -702,10 +760,16 @@ def _sync_jobs_locked() -> None:
             ex = labtrain.plan("export", c["sel_id"], c["rev"], spec,
                                hyper={"tag": c["tag"], "num_ctx": sel["spec"].get("num_ctx") or sel["spec"].get("context") or 4096,
                                       "temperature": 0.2} | _llama_cpp())
-            labtrain.start(ex["id"])
+            try:
+                labtrain.start(ex["id"])
+            except SystemExit as e:  # the GPU is busy: this one stays 'training' and is tried again at the next sync
+                c["error"], changed = str(e)[:300], True  # shown beside the candidate
+                continue
             c["status"], c["export_job_id"], changed = "exporting", ex["id"], True
+            c.pop("error", None)
+            _save_rel(r)
         elif j.get("status") == "done":
-            msg = (j.get("progress") or {}).get("msg") or ""
+            msg = ((j.get("progress") or {}).get("last") or {}).get("msg") or ""  # what labtrain.poll stores
             c["status"] = "built" if "ollama model" in msg else "trained (no GGUF: set LLAMA_CPP_DIR to a llama.cpp folder)"
             c["built_at"], changed = _utc(), True
     if changed:

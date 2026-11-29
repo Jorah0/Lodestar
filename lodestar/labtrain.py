@@ -180,12 +180,14 @@ def env_status(cached: bool = False) -> dict:
     """Packages and CUDA as the environment's own python sees them (a subprocess: seconds, since it imports torch).
     cached=True returns the last probe (or just whether the environment exists) without running anything."""
     py = env_python()
-    out = {"exists": py.exists(), "python": str(py), "packages": dict.fromkeys(PROBED), "cuda": None, "error": None}
+    out = {"exists": py.exists(), "python": str(py), "packages": dict.fromkeys(PROBED), "cuda": None, "error": None,
+           "checked": False}  # False: its packages are not known yet (the page offers Check, never a reinstall)
     if cached and _LAST.get("python") == str(py) and _LAST.get("exists") == out["exists"]:
         return dict(_LAST)
     if not out["exists"] or cached:
         return out
     script = f"NAMES = {list(PROBED)!r}\n" + STATUS_PY
+    out["checked"] = True
     try:
         code, so, se = updater._proc([str(py), "-I", "-c", script], ENV_DIR, 180, worker_env())
         if code:
@@ -199,6 +201,11 @@ def env_status(cached: bool = False) -> dict:
     _LAST.clear()
     _LAST.update(out)
     return out
+
+
+def _needs_source() -> None:
+    if getattr(sys, "frozen", False):  # the exe has no python.exe to make a venv with, and no worker script on disk
+        raise SystemExit("training needs the source install: this standalone exe bundles neither Python nor the worker")
 
 
 def _base_python() -> str:
@@ -222,6 +229,7 @@ def setup_commands() -> list:
 def setup_env(progress=None) -> dict:
     """Create HOME/train-env and install the pinned set (gigabytes; the owner's click). Log: HOME/logs/train-env.log."""
     config.full_ai_check("sets up the training environment")
+    _needs_source()
     LOG.parent.mkdir(parents=True, exist_ok=True)
     steps, optional_failed, ok = [], [], True
     env = worker_env()
@@ -327,6 +335,7 @@ def _release(job_id: int) -> None:
 def start(job_id: int) -> dict:
     """Spawn the worker for this job inside train-env, hidden, with stdout to the job log. One GPU job at a time."""
     config.full_ai_check("starts a training job")
+    _needs_source()
     job = get(job_id)
     if not job:
         raise SystemExit(f"no training job #{job_id}")
@@ -346,8 +355,8 @@ def start(job_id: int) -> dict:
         raise SystemExit("set up the training environment first (Model lab > Training)")
     d = job_dir(job)
     (d / "out").mkdir(parents=True, exist_ok=True)
-    for flag in ("pause", "cancel"):
-        (d / flag).unlink(missing_ok=True)
+    for old in ("pause", "cancel", "progress.jsonl"):  # the last run's final line is not this run's result
+        (d / old).unlink(missing_ok=True)
     spec = {"id": job_id, **job["plan"], "progress": str(d / "progress.jsonl"), "pause": str(d / "pause"),
             "cancel": str(d / "cancel"), "out_dir": str(d / "out")}
     path = d / "job.json"
@@ -357,9 +366,8 @@ def start(job_id: int) -> dict:
         p = subprocess.Popen([str(py), "-I", str(WORKER), str(path)], cwd=str(d), stdin=subprocess.DEVNULL,
                              stdout=log, stderr=subprocess.STDOUT, env=worker_env(), creationflags=NO_WINDOW)
     db.meta_set(LEASE, job_id)
-    keep = {k: v for k, v in job["progress"].items() if k not in ("pid", "since")}
     _set(job_id, status="running", started=datetime.now().isoformat(timespec="seconds"), finished=None,
-         progress=keep | {"pid": p.pid, "since": time.time()})
+         progress={"pid": p.pid, "since": time.time()})
     return get(job_id)
 
 

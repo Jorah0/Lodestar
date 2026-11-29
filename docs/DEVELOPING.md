@@ -70,8 +70,8 @@ secret. Matcher tests: `node --test "extension/test/*.test.mjs"`; after a scan c
 
 `jobmodel.py` builds `lodestar-jobs` in Ollama from a general base model (`jobmodel_base`, else the best general model
 installed), carrying your employer-safe profile, your preferences without the floor, and your decisions (pursued:
-applied and beyond; passed on: rejected auto-track proposals, withdrawn jobs) as its message history. Every fourth
-decision is held out so `lodestar jobmodel eval` (Setup > Local job model > Evaluate) can compare it with its base on
+applied and beyond; passed on: rejected auto-track proposals, withdrawn jobs) as its message history. About a
+quarter of them, chosen once by a hash of their id, is held out so `lodestar jobmodel eval` (Setup > Local job model > Evaluate) can compare it with its base on
 decisions it never saw. Change what it learns in `decisions()` / `messages()`; a change in either rebuilds it on the
 next daily loop step. `ai.using(model)` pins one model for a call (evaluation, experiments).
 

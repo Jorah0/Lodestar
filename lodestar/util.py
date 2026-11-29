@@ -4,6 +4,8 @@ import json
 import os
 import re
 import smtplib
+import threading
+import time
 import urllib.request
 from datetime import datetime
 from email.message import EmailMessage
@@ -409,6 +411,29 @@ def tls_context(host: str | None = None):
     return ctx
 
 
+def lock_abandoned(path) -> bool:
+    """The process that took this run_lock is gone (killed, crashed): its pid is in the file. Unsure (no pid yet): False."""
+    from .updater import _alive
+
+    try:
+        pid, since = int(path.read_text(encoding="utf-8") or 0), path.stat().st_mtime
+    except (OSError, ValueError):
+        return False
+    return pid > 0 and not _alive(pid, since)
+
+
+def _unlink(path, tries: int = 40) -> None:
+    """Windows refuses the delete while someone reads the file in that instant (lock_abandoned): retried, so the work is
+    not reported as failed and the lock does not stay behind, held by a process that lives on."""
+    for i in range(tries):
+        try:
+            return path.unlink(missing_ok=True)
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.025)
+
+
 class run_lock:
     """Cross-process lock file (the desktop loop, a UI action and the scheduled task can all run a mail scan).
     `with run_lock("email"):` raises SystemExit if another holder is live; a lock older than `stale` seconds is stolen."""
@@ -430,8 +455,8 @@ class run_lock:
                 return self
             except FileExistsError:
                 try:
-                    if time.time() - self.path.stat().st_mtime > self.stale:
-                        self.path.unlink()  # a crashed holder; take over
+                    if time.time() - self.path.stat().st_mtime > self.stale or lock_abandoned(self.path):
+                        _unlink(self.path)  # a crashed holder; take over
                         continue
                 except FileNotFoundError:
                     continue
@@ -439,7 +464,7 @@ class run_lock:
         raise SystemExit(f"could not take {self.path.name}")
 
     def __exit__(self, *exc):
-        self.path.unlink(missing_ok=True)
+        _unlink(self.path)
 
 
 def mail_settings() -> dict:
@@ -575,21 +600,52 @@ def utc_to_local(ts) -> datetime:
     return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone().replace(tzinfo=None)
 
 
+_FILE_IO = threading.Lock()  # this process's readers and writers take turns; the retries are for other processes
+
+
 def write_atomic(path, text: str, private: bool = False, tries: int = 40) -> None:
     """Write-then-rename: a crash never leaves a torn file. private: owner-only on POSIX (Windows: the profile ACL).
-    Windows refuses the rename while another thread reads the file at that instant, so it is retried briefly."""
-    import time
+    Windows refuses the rename while another thread reads the file at that instant, so it is retried briefly. The
+    readers of such a file use read_shared."""
     from pathlib import Path
 
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o666)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    tmp = _tmp_name(path)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o666)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        for i in range(tries):
+            try:
+                with _FILE_IO:
+                    return os.replace(tmp, path)
+            except PermissionError:
+                if i == tries - 1:
+                    raise
+                time.sleep(0.025)
+    except BaseException:
+        tmp.unlink(missing_ok=True)  # its name is this thread's own: nothing else would ever reuse or remove it
+        raise
+
+
+def _tmp_name(path):
+    """Its own per process and thread: two writers never write into, or rename, each other's half-written file."""
+    return path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+
+
+def read_shared(path, encoding: str = "utf-8", tries: int = 40) -> str | None:
+    """The text of a file write_atomic replaces; None when there is no such file. On Windows opening it in the instant of
+    that rename is refused (PermissionError). That is neither 'missing' nor 'corrupt' (a loader that took it for either
+    would save its defaults over the real file), so it is retried briefly; still refused: the error is raised."""
+    from pathlib import Path
+
     for i in range(tries):
         try:
-            return os.replace(tmp, path)
+            with _FILE_IO:
+                return Path(path).read_text(encoding=encoding)
+        except FileNotFoundError:
+            return None
         except PermissionError:
             if i == tries - 1:
                 raise

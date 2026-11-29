@@ -291,7 +291,7 @@ def _weights(value: dict) -> dict:
 
 def load() -> dict:
     try:
-        data = json.loads(PATH.read_text(encoding="utf-8")) if PATH.is_file() else {}
+        data = json.loads(util.read_shared(PATH) or "{}")
     except ValueError:  # a corrupt file must not break every setting check; defaults apply until the next save
         data = {}
     tools = {n: {"enabled": e, "auto": a} | data.get("tools", {}).get(n, {}) for n, (_, e, a) in TOOLS.items()}
@@ -391,10 +391,12 @@ def set_pref(key: str, value) -> None:
             if not lo <= value <= hi:
                 raise SystemExit(f"{key} must be between {lo} and {hi}")
         # the Windows entry first (a refusal raises and the pref keeps its old value): turning it on always rewrites it
-        # (a moved install, a restored backup), turning it off only on a change
-        if key == "start_on_boot" and (value or value != data["prefs"].get(key, PREFS[key])):
+        # (a moved install, a restored backup), turning it off clears a leftover entry too (a restored or lost
+        # settings.json can say off while Windows still starts Lodestar)
+        if key == "start_on_boot":
             from . import desktop
-
+        if key == "start_on_boot" and (value or value != data["prefs"].get(key, PREFS[key])
+                                       or (__import__("os").name == "nt" and desktop._own_home())):
             full_ai_check("changes settings (automation, privacy, providers)")  # before the registry, not after
             desktop.set_autostart(value)
         data["prefs"][key] = value

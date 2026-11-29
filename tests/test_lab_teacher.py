@@ -24,6 +24,8 @@ class Teach(Base):
     def setUp(self):
         super().setUp()
         teacher._init()
+        self.addCleanup(setattr, jobmodel, "_held", jobmodel._held)
+        jobmodel._held = lambda i: False  # row ids differ per run: which ones are held out is not what these test
         self.addCleanup(lambda: db.con().execute("DELETE FROM lab_examples") and db.con().commit())
         db.con().execute("DELETE FROM lab_examples")
         db.con().commit()

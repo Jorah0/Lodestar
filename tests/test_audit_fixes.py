@@ -100,8 +100,8 @@ class Update(unittest.TestCase):
             os.environ.pop("IMAP_PASS", None)
         self.assertEqual(len(seen), 2)  # the unit suite and doctor
         for env in seen:
-            self.assertNotIn("IMAP_PASS", env)
-            self.assertNotIn("ANTHROPIC_API_KEY", env)
+            for k in ("IMAP_PASS", "ANTHROPIC_API_KEY"):  # absent, or blanked so the checkout's .env cannot set it
+                self.assertFalse(env.get(k), k)
             self.assertEqual(env["LODESTAR_VAULT_SERVICE"], "")
             self.assertIn("lodestar-update-gate-", env["LODESTAR_HOME"])  # never your data folder
         json.dumps(seen)

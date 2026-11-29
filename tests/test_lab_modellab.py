@@ -124,7 +124,7 @@ class Lab(LabBase):
     def test_a_finished_training_job_is_exported_under_the_candidate_tag(self):
         planned, started = [], []
         jobs = {7: {"id": 7, "status": "done", "idem_key": "a" * 32, "plan": {"spec": {"base": "Qwen/Qwen2.5-7B-Instruct"}}, "progress": {}},
-                8: {"id": 8, "status": "done", "idem_key": "b" * 32, "plan": {}, "progress": {"msg": "ollama model lodestar-jobs:cand-1 created"}}}
+                8: {"id": 8, "status": "done", "idem_key": "b" * 32, "plan": {}, "progress": {"last": {"msg": "ollama model lodestar-jobs:cand-1 created"}}}}
         modellab._save_rel({"candidates": [{"n": 1, "tag": "lodestar-jobs:cand-1", "sel_id": 1, "rev": 1, "kind": "lora",
                                             "job_id": 7, "status": "training"}]})
         s = modellab.save("existing", self.existing(route="adapter", hf_repo="Qwen/Qwen2.5-7B-Instruct"))
@@ -205,7 +205,8 @@ class ReviewFixes(LabBase):
 
     def test_qlora_needs_bitsandbytes_and_cuda_before_it_starts(self):
         s = modellab.save("existing", self.existing(route="adapter", hf_repo="Qwen/Qwen2.5-7B-Instruct"))
-        env = {"exists": True, "packages": {"torch": "2.14.1", "bitsandbytes": None}, "cuda": "12.6"}
+        env = {"exists": True, "packages": {"torch": "2.14.1", "bitsandbytes": None},
+               "cuda": {"available": True, "version": "12.6", "device": "RTX 4090"}}
         with patched(modelcat, estimate=lambda v, w=None: {"lo_gib": 6, "hi_gib": 8, "parts": {}, "confidence": "low", "basis": []}), \
                 patched(labtrain, env_status=lambda cached=False: env), patched(teacher, stats=lambda: {"by_split": {"train": 50}}):
             g = {x["gate"]: x for x in modellab.preflight(s["id"], snapshot=dict(SNAP))["gates"]}
