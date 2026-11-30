@@ -9,7 +9,7 @@ while [ $# -gt 0 ]; do case "$1" in --schedule) SCHEDULE=1 ;; --every) EVERY=$2;
 command -v python3 >/dev/null || { echo "Python 3.11+ is required"; exit 1; }
 python3 -c "import sys; sys.exit(sys.version_info < (3, 11))" || { echo "Python 3.11+ is required (found $(python3 --version 2>&1))"; exit 1; }
 echo "[1/5] venv";        [ -d .venv ] || python3 -m venv .venv
-.venv/bin/python -m pip install --quiet --disable-pip-version-check -e ".[pdf]"
+.venv/bin/python -m pip install --quiet --disable-pip-version-check --prefer-binary -e ".[pdf]"
 echo "[2/5] data files"; .venv/bin/lodestar init >/dev/null
 echo "[3/5] .env";        [ -f .env ] || cp .env.example .env
 JB="$(pwd)/.venv/bin/lodestar"

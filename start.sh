@@ -13,7 +13,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -d .venv ] || python3 -m venv .venv
-.venv/bin/python -m pip install --quiet --disable-pip-version-check -e .
+.venv/bin/python -m pip install --quiet --disable-pip-version-check --prefer-binary -e .
 .venv/bin/lodestar init
 .venv/bin/lodestar providers
 if [ "$LOOP" = 1 ]; then

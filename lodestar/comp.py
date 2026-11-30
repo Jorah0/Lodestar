@@ -8,11 +8,15 @@ PATH = HOME / "comp.json"
 
 
 def load() -> dict:
-    return json.loads(PATH.read_text(encoding="utf-8")) if PATH.is_file() else {}
+    from .util import read_shared
+
+    return json.loads(read_shared(PATH) or "{}")
 
 
 def _save(data: dict) -> None:
-    PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    from .util import write_atomic
+
+    write_atomic(PATH, json.dumps(data, indent=2))  # pass 31: atomic like every other settings file
 
 
 def money(name: str, v) -> int:

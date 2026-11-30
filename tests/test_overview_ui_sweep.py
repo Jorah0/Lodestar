@@ -155,7 +155,8 @@ class Profile(Base):
         with self.assertRaises(SystemExit):
             profile.write_master("")
         self.assertEqual(PROFILE.read_text(encoding="utf-8"), REAL)
-        self.assertRegex(JS, r"addEventListener\('beforeunload'[^\n]*\n[^\n]*\$\('#pText'\)\.value !== PROFILE_LOADED")
+        self.assertRegex(JS, r"const unsaved = \(\) => \$\('#pText'\)\.value !== PROFILE_LOADED")
+        self.assertRegex(JS, r"addEventListener\('beforeunload'[^\n]*\n\s*if \(unsaved\(\)\)")
 
     def test_rebuild_from_an_empty_bank_keeps_the_whole_hand_typed_profile(self):  # ui-sweep-47
         profile.rebuild_master()
@@ -230,6 +231,21 @@ class Prefs(Base):
         self.assertEqual(tools.count('aria-labelledby="pl${i}"'), 4)  # select, checkbox, map entry and text field
         self.assertIn("S.pref_help", tools)
         self.assertIn('<select aria-label="status of this idea"', JS)
+
+
+class Artifacts(unittest.TestCase):
+    def test_a_failed_subtest_leaves_its_screenshot_too(self):
+        """unittest records a failing subTest against a _SubTest object, never against the test itself."""
+        src = (ROOT / "tests" / "e2e" / "harness.py").read_text(encoding="utf-8")
+        self.assertTrue('getattr(t, "test_case", t) is self' in src)
+
+        class T(unittest.TestCase):
+            def test_x(self):
+                with self.subTest("a"):
+                    self.fail()
+        res, t = unittest.TestResult(), T("test_x")
+        t.run(res)
+        self.assertIs(getattr(res.failures[0][0], "test_case", res.failures[0][0]), t)
 
 
 class Layout(unittest.TestCase):
