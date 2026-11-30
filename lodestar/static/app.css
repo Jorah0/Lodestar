@@ -108,7 +108,7 @@ a { color: var(--acc); text-decoration: none; }
 .list .chips { font-size: 11px; margin-top: 3px; display: flex; gap: 4px 6px; flex-wrap: wrap; }
 .col.drop { outline: 2px dashed var(--acc); outline-offset: -2px; }
 .today .row { margin: 0; gap: 6px; }
-#jobTable, #insWeeksTable, #insFunnel, #offerTable, #acOut { overflow-x: auto; }  /* a narrow window scrolls the table, not the page */
+#jobTable, #ctTable, #labCompare, #insWeeksTable, #insFunnel, #offerTable, #acOut { overflow-x: auto; }  /* a narrow window scrolls the table, not the page */
 table.jobs td { font-size: 12px; } table.jobs tr.late td:nth-child(2)::after { content: " quiet"; color: var(--warn); font-size: 10px; }
 table.jobs .th { background: none; border: 0; color: inherit; font: inherit; cursor: pointer; padding: 0; }
 label.fld { display: flex; flex-direction: column; gap: 2px; color: var(--dim); font-size: 11px; }
@@ -160,7 +160,7 @@ label.fld { display: flex; flex-direction: column; gap: 2px; color: var(--dim); 
   .top .stats { flex-wrap: wrap; gap: 2px 12px; } .top .spacer { display: none; } #loopStat { margin-left: 0 !important; }
   main { min-width: 0; padding: 14px 12px 60px; }
   .row .b, .today .b { white-space: normal; max-width: 100%; text-align: left; }  /* long Today items wrap, never overflow */
-  input, select { max-width: 100%; }
+  input, select, .row > label, .vwbar > label { max-width: 100%; }
   #drawer { top: 0; }
   nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); }
   nav button { width: auto; } nav .sep, nav .foot, nav .nav-h { display: none; }
@@ -403,7 +403,7 @@ details.help > div > p { margin: 4px 0; }
 .boost .pill.eff { min-width: 92px; text-align: center; flex: none; }
 #upcoming:empty { display: none; }
 .col > h3 { text-transform: capitalize; }  /* pass 54: column names read as words */
-.kv { font-size: 13px; margin: 4px 0; } .kv th { color: var(--dim); font-weight: 500; width: 140px; padding: 2px 8px 2px 0; } .kv td { padding: 2px 0; }
+.kv { font-size: 13px; margin: 4px 0; } .kv th { color: var(--dim); font-weight: 500; width: 140px; padding: 2px 8px 2px 0; } .kv td { padding: 2px 0; overflow-wrap: anywhere; }
 .ai-filled { outline: 2px solid var(--acc); outline-offset: 1px; }  /* pass 54: a field the AI filled, until you save */
 .pfbar { margin-bottom: 4px; }
 /* pass 54: the full email, formatted, in a sandboxed frame you can make taller */

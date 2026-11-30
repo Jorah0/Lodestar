@@ -233,6 +233,21 @@ class Prefs(Base):
         self.assertIn('<select aria-label="status of this idea"', JS)
 
 
+class Artifacts(unittest.TestCase):
+    def test_a_failed_subtest_leaves_its_screenshot_too(self):
+        """unittest records a failing subTest against a _SubTest object, never against the test itself."""
+        src = (ROOT / "tests" / "e2e" / "harness.py").read_text(encoding="utf-8")
+        self.assertTrue('getattr(t, "test_case", t) is self' in src)
+
+        class T(unittest.TestCase):
+            def test_x(self):
+                with self.subTest("a"):
+                    self.fail()
+        res, t = unittest.TestResult(), T("test_x")
+        t.run(res)
+        self.assertIs(getattr(res.failures[0][0], "test_case", res.failures[0][0]), t)
+
+
 class Layout(unittest.TestCase):
     def test_narrow_window_keeps_the_nav_on_one_row(self):  # ui-sweep-60
         narrow = CSS.split("@media (max-width: 600px)", 1)[1].split("\n}\n", 1)[0]

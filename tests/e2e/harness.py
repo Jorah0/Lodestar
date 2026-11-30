@@ -475,7 +475,7 @@ class E2ETestCase(unittest.TestCase):
         # ponytail: unittest records a failure on the result before tearDown runs (3.11+); _outcome is its private handle
         res = getattr(getattr(self, "_outcome", None), "result", None)
         errors = [e for e in self.errors if not any(re.search(a, e) for a in self._allowed)]
-        failed = errors or any(t is self for t, _ in getattr(res, "failures", []) + getattr(res, "errors", []))
+        failed = errors or any(getattr(t, "test_case", t) is self for t, _ in getattr(res, "failures", []) + getattr(res, "errors", []))
         try:
             if failed:
                 ARTIFACTS.mkdir(exist_ok=True)

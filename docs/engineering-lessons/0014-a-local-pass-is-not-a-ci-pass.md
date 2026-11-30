@@ -13,6 +13,8 @@ Evidence: `gh run list`; runs 45675995677 and 46309115381; `e2e_helpers.test_nar
 on Windows once the fonts are widened and the refresh is run in the same task as the click.
 Correction: `--prefer-binary` in every installer and `PIP_PREFER_BINARY` in ci.yml, `fail-fast: false`, the layout and
 the fold fixed, the test patched; `test_run_review.Packages.test_every_install_prefers_a_prebuilt_package`.
+The first layout fix was still red in CI (run 46362034340): letter spacing alone was narrower than CI's font, and the test
+stopped at the first bad tab. It now uses the font's own widths (Verdana, close to DejaVu Sans) and reports every tab.
 Lesson: "verified" includes the CI run of that commit, on every platform it claims; reproduce a platform difference by
 its cause (wider glyphs, event order, a missing package) instead of waiting for that platform.
 Promoted to: test + CI (`fail-fast: false`)

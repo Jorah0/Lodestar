@@ -389,6 +389,7 @@ class Viewer(E2ETestCase):
         self.set_viewport(420)
         self.open_doc("resume.md")
         self.assertEqual(self.overflow(), [])
+        self.page.evaluate("$('#vwCmp').innerHTML = '<option>' + 'Senior Platform Reliability Engineer '.repeat(3) + '</option>'")
         wide = self.page.evaluate("""() => [...document.querySelectorAll('#viewer *')].filter(e => {
             const r = e.getBoundingClientRect(); return r.width && r.right > innerWidth + 1; }).map(e => e.tagName + '#' + e.id).slice(0, 5)""")
         self.assertEqual(wide, [])

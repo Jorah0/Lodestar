@@ -167,12 +167,24 @@ class Helpers(E2ETestCase):
         self.go("setup")
         self.menu("setup", None, "#setup")
         self.assertEqual(self.overflow(), [])
-        self.page.add_style_tag(content="* { letter-spacing: .12em }")  # wider glyphs, as with Linux's fonts (CI)
+        # Linux's fonts (CI) are wider: DejaVu Sans there, Verdana (nearly the same widths) here, and some more
+        self.page.add_style_tag(content='* { font-family: "DejaVu Sans", Verdana, sans-serif !important; letter-spacing: .14em }')
         for tab in self.page.eval_on_selector_all("nav button[data-tab]", "b => b.map(x => x.dataset.tab)"):
-            self.page.evaluate("t => go(t)", tab)
-            self.settle()
-            self.page.evaluate("document.querySelectorAll('section.on > .aihead details').forEach(d => d.open = true)")
-            self.assertEqual(self.overflow(), [], tab)
+            with self.subTest(tab):  # every tab that is too wide, not only the first
+                self.page.evaluate("t => go(t)", tab)
+                self.settle()
+                self.page.evaluate("document.querySelectorAll('section.on > .aihead details').forEach(d => d.open = true)")
+                self.assertEqual(self.overflow(), [], tab)
+        # what a tab shows only later: an Inbox item with a long link, compared models
+        for tab, show in (("inbox", "$('#inboxList').innerHTML = payloadRows({ url: 'https://boards.example/' + 'a1b2c3d4'.repeat(20) })"),
+                          ("lab", "LAB.catalog = { items: [1, 2].map(i => ({ id: 'm' + i, name: 'qwen3-coder:30b-a3b-q4_K_M', task: 'text generation',"
+                                  " size_gib: 18.6, estimate: { lo_gib: 20.1, hi_gib: 24.5 }, license: 'apache-2.0' })) };"
+                                  " LAB_CMP.add('m1').add('m2'); labRenderCmp()")):
+            with self.subTest("later", tab=tab):
+                self.page.evaluate("t => go(t)", tab)
+                self.settle()
+                self.page.evaluate("() => { " + show + " }")
+                self.assertEqual(self.overflow(), [], tab)
 
 
 if __name__ == "__main__":

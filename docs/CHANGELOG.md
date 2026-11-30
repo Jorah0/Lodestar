@@ -7,6 +7,8 @@
   and so is one that only just opened (a double click on the shortcut).
 - Lodestar closes itself after two hours without you using it (Tools > Preferences > Close when idle; 0: never). Searches,
   mail checks, alerts and phone access stop with it; the scheduled task keeps checking.
+- A phone-width window with wide fonts (Linux): the Contacts table, the Resume studio's job picker, an Inbox item with a
+  long link, the model comparison and the viewer's compare list no longer push the page sideways.
 
 ## Pass 38 (2026-11-17): review fixes for passes 33-37
 
