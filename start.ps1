@@ -9,7 +9,7 @@ if (-not (Test-Path .venv)) { Write-Host "creating .venv ..."; python -m venv .v
 $py = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 $jb = Join-Path $PSScriptRoot ".venv\Scripts\lodestar.exe"
 $jbw = Join-Path $PSScriptRoot ".venv\Scripts\lodestarw.exe"  # no console window
-& $py -m pip install --quiet --disable-pip-version-check -e ".[all]"
+& $py -m pip install --quiet --disable-pip-version-check --prefer-binary -e ".[all]"
 & $jb init
 & $jb providers
 if (-not $Browser) {

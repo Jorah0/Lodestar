@@ -1,5 +1,13 @@
 # Changelog (development passes, newest first)
 
+## One Lodestar at a time (2026-11-29)
+
+- Opening Lodestar (`desktop`, `app`, `ui`) closes the one that was already running for the same data folder, by force if
+  it hangs. One that is sending, scanning, applying, training, updating, or holding text you did not save is shown instead,
+  and so is one that only just opened (a double click on the shortcut).
+- Lodestar closes itself after two hours without you using it (Tools > Preferences > Close when idle; 0: never). Searches,
+  mail checks, alerts and phone access stop with it; the scheduled task keeps checking.
+
 ## Pass 38 (2026-11-17): review fixes for passes 33-37
 
 - Application caps count the site you applied on: a job found on LinkedIn whose application link is the company's

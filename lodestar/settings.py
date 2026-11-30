@@ -81,6 +81,7 @@ PREFS = {
     "signature": "",
     "desktop_notifications": False,  # OS toasts from the monitor loop: daily agenda, interview in 2 h, deadline tomorrow
     "close_to_taskbar": True,  # the desktop window's close button minimizes it (desktop._on_closing); Quit closes it
+    "idle_close_minutes": 120,  # Lodestar closes itself after this long without you using it (desktop.watch_idle); 0: never
     "start_on_boot": False,  # start Lodestar (minimized) when you sign in to Windows (desktop.set_autostart: Run key)
     "resume_style": "classic",  # .docx / PDF look (resume.STYLES); a template.docx beside profile.md overrides it
     "resume_look": {},  # the studio's default look (render.clean_style keys); "Make this my default look" writes it
@@ -168,8 +169,11 @@ PREF_HELP = {  # Tools > Preferences: a plain label and one line of help per key
     "signature": ("Email signature", "how drafted emails sign off; empty: your name"),
     "desktop_notifications": ("Desktop notifications", "daily agenda, interview in 2 hours, deadline tomorrow"),
     "close_to_taskbar": ("Close button keeps Lodestar running", "the desktop window's close button minimizes it to "
-                         "the taskbar, so searches, mail and alerts keep running; off: closing it stops Lodestar. "
+                         "the taskbar, so searches, mail and alerts keep running (until idle_close_minutes); off: closing it stops Lodestar. "
                          "Quit Lodestar (Setup > Updates) always stops it"),
+    "idle_close_minutes": ("Close when idle (minutes)", "Lodestar closes itself when you have not used it for this long (0: "
+                           "never), unless something is running or text you typed is not saved. Also after a start with Windows. Searches, mail checks, alerts "
+                           "and phone access stop with it; a scheduled task (lodestar schedule install) keeps checking"),
     "start_on_boot": ("Start Lodestar when Windows starts", "opens the desktop app minimized on the taskbar when you "
                       "sign in (a per-user startup entry; turning this off removes it)"),
     "resume_style": ("Resume style", "the look of .docx and PDF resumes"),
@@ -242,7 +246,7 @@ CHOICES = {"resume_style": ("classic", "modern", "compact"),  # prefs limited to
            "target_seniority": ("", "intern", "junior", "mid", "senior", "staff", "lead", "manager"),
            "apply_agent_mode": ("stop", "review", "auto")}
 RANGES = {"followup_days": (1, 90), "auto_track_min_score": (0, 100), "weekly_target": (0, 200),
-          "activity_weekly_min": (0, 100), "update_every_hours": (1, 720),
+          "activity_weekly_min": (0, 100), "update_every_hours": (1, 720), "idle_close_minutes": (0, 10080),
           "autopilot_ai_per_cycle": (0, 500), "autopilot_ai_per_day": (0, 500), "autopilot_jobs_per_cycle": (0, 50),
           "years_experience": (0, 60), "auto_track_daily_max": (0, 100),
            "apply_agent_daily_cap": (0, 25), "ai_crosscheck_rounds": (0, 3), "apply_agent_site_daily_cap": (0, 25), "autopilot_apply_daily": (0, 25), "apply_agent_min_fit": (0, 100),

@@ -49,7 +49,7 @@ class Deps(unittest.TestCase):
     def test_venv_installs_exactly_the_missing_specs_hidden_and_logged(self):
         r = deps.ensure("apply")
         cmd, timeout = self.calls[0]
-        self.assertEqual(cmd, [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "lodestar-no-such-pkg>=5"])
+        self.assertEqual(cmd, [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--prefer-binary", "lodestar-no-such-pkg>=5"])
         self.assertEqual(timeout, 900)
         self.assertFalse(r["frozen"])
         self.assertIn("failed", r["error"])  # the fake pip installed nothing: still missing, said so
@@ -64,7 +64,7 @@ class Deps(unittest.TestCase):
         r = deps.ensure("desktop")
         self.assertEqual(self.calls, [])
         self.assertIn("never the system Python", r["error"])
-        self.assertIn('-m pip install --disable-pip-version-check "lodestar-no-such-pkg>=5"', r["error"])
+        self.assertIn('-m pip install --disable-pip-version-check --prefer-binary "lodestar-no-such-pkg>=5"', r["error"])
         sys.prefix = "C:/venv"
         self.assertIn("run:", deps.ensure("desktop", auto=False)["error"])
         self.assertEqual(self.calls, [])
@@ -93,7 +93,7 @@ class Deps(unittest.TestCase):
         self.assertEqual(deps.REQUIREMENTS["desktop"], ["pywebview>=5"])
         with patched(deps.importlib.util, find_spec=lambda name: None):  # everything missing: still only declared specs
             deps.ensure("all")
-        self.assertEqual(self.calls[0][0][5:], p["optional-dependencies"]["all"])
+        self.assertEqual(self.calls[0][0][6:], p["optional-dependencies"]["all"])
 
     def test_missing_never_imports_a_package(self):
         real = builtins.__import__

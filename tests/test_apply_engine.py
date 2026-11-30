@@ -723,7 +723,8 @@ class Surfaces(Base):
                      ("GET", "/api/apply/1/shot/page-01.png")):
             self.assertEqual(call(m, p, {} if m == "POST" else None, token=False)[0], 403, p)
         jid = self.job(company="Route Co")
-        with patched(apply_agent, _ensure_worker=lambda: None):
+        # never the real install: without Playwright, Start would pip install it into whoever runs the tests
+        with patched(apply_agent, _ensure_worker=lambda: None, install_playwright=lambda: None):
             st, body = call("POST", "/api/apply/start", {"ids": [jid, 999999], "mode": "stop"})
         out = json.loads(body)
         self.assertEqual((st, len(out["runs"]), out["refused"][0]["job_id"]), (200, 1, 999999))

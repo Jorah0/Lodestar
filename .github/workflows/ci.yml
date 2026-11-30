@@ -1,9 +1,12 @@
 name: ci
 on: [push, pull_request]
+env:
+  PIP_PREFER_BINARY: "1"  # a release whose wheel is not up yet (lxml 6.2.1 on Windows 3.14) must not mean compiling C
 jobs:
   test:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false  # every job reports: one red job used to cancel the other seven and hide what they would find
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.12", "3.13", "3.14"]

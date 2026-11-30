@@ -73,7 +73,7 @@ def ensure(extra: str | None = None, auto: bool = True) -> dict:
         return out
     if out["frozen"]:
         return out | {"error": FROZEN_MSG}
-    cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *miss]
+    cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--prefer-binary", *miss]
     if sys.prefix == sys.base_prefix:
         return out | {"error": f"Lodestar installs only into a virtual environment, never the system Python; run: {_shown(cmd)}"}
     if not auto:

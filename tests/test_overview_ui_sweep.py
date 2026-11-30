@@ -155,7 +155,8 @@ class Profile(Base):
         with self.assertRaises(SystemExit):
             profile.write_master("")
         self.assertEqual(PROFILE.read_text(encoding="utf-8"), REAL)
-        self.assertRegex(JS, r"addEventListener\('beforeunload'[^\n]*\n[^\n]*\$\('#pText'\)\.value !== PROFILE_LOADED")
+        self.assertRegex(JS, r"const unsaved = \(\) => \$\('#pText'\)\.value !== PROFILE_LOADED")
+        self.assertRegex(JS, r"addEventListener\('beforeunload'[^\n]*\n\s*if \(unsaved\(\)\)")
 
     def test_rebuild_from_an_empty_bank_keeps_the_whole_hand_typed_profile(self):  # ui-sweep-47
         profile.rebuild_master()

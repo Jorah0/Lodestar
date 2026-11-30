@@ -350,7 +350,7 @@ your switches through, and pauses at the end so you can read the output).
 | Step | Result |
 |---|---|
 | Python check | Stops with "Python 3.11+ is required" if `python` is missing or older than 3.11. |
-| `[1/6]` environment | Creates `.venv` in the install folder (kept if it exists), upgrades pip, installs Lodestar in editable mode with the `all` extras (`pip install -e ".[all]"`: the desktop window, PDF import and the apply agent's Playwright; `.[apply]` alone adds only the agent). |
+| `[1/6]` environment | Creates `.venv` in the install folder (kept if it exists), upgrades pip, installs Lodestar in editable mode with the `all` extras (`pip install --prefer-binary -e ".[all]"`: the desktop window, PDF import and the apply agent's Playwright; `.[apply]` alone adds only the agent). |
 | `[2/6]` data files | Runs `lodestar init` (data folder, `profile.md` template, tracker database) and makes sure `applications\` and `snapshots\` exist. The data folder is `%USERPROFILE%\.lodestar`, or `LODESTAR_HOME` if set in that PowerShell session. |
 | `[3/6]` .env | Copies `.env.example` to `.env` in the install folder if you do not have one. |
 | `[4/6]` shortcuts | On the Desktop and in the Start Menu folder `Lodestar`: **Lodestar** (runs `lodestar desktop`: the window with the monitor loop inside) and **Lodestar monitor** (runs `lodestar run --every N`: the loop only, in a console window). Both use `assets\lodestar.ico` and start in the install folder. Old lower-case shortcuts from earlier versions are removed. |
@@ -456,7 +456,7 @@ What it does:
 
 1. Stops with "Python 3.11+ is required" if `python3` is missing or older than 3.11.
 2. `[1/5] venv`: creates `.venv` and installs Lodestar in editable mode with the `pdf` extra (`-e ".[pdf]"`). The
-   desktop-window extra is not installed here; add it yourself with `.venv/bin/python -m pip install -e ".[desktop]"`
+   desktop-window extra is not installed here; add it yourself with `.venv/bin/python -m pip install --prefer-binary -e ".[desktop]"`
    if you want the native window (otherwise `lodestar desktop` opens the browser).
 3. `[2/5] data files`: `lodestar init`.
 4. `[3/5] .env`: copies `.env.example` to `.env` if missing.
@@ -487,7 +487,7 @@ powershell -ExecutionPolicy Bypass -File start.ps1 -Browser      # loop in a min
 powershell -ExecutionPolicy Bypass -File start.ps1 -Browser -NoUI  # loop only (-NoUI needs -Browser)
 ```
 
-Each start creates `.venv` if needed, runs `pip install -e ".[all]"`, `lodestar init` and `lodestar providers` (the
+Each start creates `.venv` if needed, runs `pip install --prefer-binary -e ".[all]"`, `lodestar init` and `lodestar providers` (the
 list of AI providers and whether each is ready), then starts Lodestar.
 
 macOS / Linux:
@@ -507,12 +507,12 @@ For developers, or if you prefer to do each step yourself. From the install fold
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\python.exe -m pip install -e ".[all]"
+.venv\Scripts\python.exe -m pip install --prefer-binary -e ".[all]"
 .venv\Scripts\lodestar.exe init
 .venv\Scripts\lodestar.exe doctor
 ```
 
-macOS / Linux: `python3 -m venv .venv`, then `.venv/bin/python -m pip install -e ".[all]"` and `.venv/bin/lodestar init`.
+macOS / Linux: `python3 -m venv .venv`, then `.venv/bin/python -m pip install --prefer-binary -e ".[all]"` and `.venv/bin/lodestar init`.
 
 Optional extras (from `pyproject.toml`):
 
@@ -525,9 +525,9 @@ Optional extras (from `pyproject.toml`):
 | `e2e` | `playwright`, `coverage` | Only for running the browser test suite. |
 
 ```powershell
-.venv\Scripts\python.exe -m pip install -e ".[desktop]"
-.venv\Scripts\python.exe -m pip install -e ".[pdf]"
-.venv\Scripts\python.exe -m pip install -e ".[e2e]"
+.venv\Scripts\python.exe -m pip install --prefer-binary -e ".[desktop]"
+.venv\Scripts\python.exe -m pip install --prefer-binary -e ".[pdf]"
+.venv\Scripts\python.exe -m pip install --prefer-binary -e ".[e2e]"
 ```
 
 `-e` (editable) matters: the updater fast-forwards this folder and the installed command follows it. A manual install
@@ -544,7 +544,7 @@ To check a development install, run the offline unit tests (pytest is not used):
 In a source install, Lodestar installs a missing extra when you need it: `lodestar desktop` installs pywebview before
 it opens the window (on failure it opens the browser, as before, and tries again a day later), and *Install the apply
 agent* in a job's drawer (or `lodestar apply-agent run`) installs Playwright. One install runs at a time. Only the specs `pyproject.toml` declares are installed (`pip install
---disable-pip-version-check <specs>` into the interpreter Lodestar runs on, no console window, log in
+--disable-pip-version-check --prefer-binary <specs>` into the interpreter Lodestar runs on, no console window, log in
 `logs\deps.log` under your data folder), and only into a virtual environment: on a system Python Lodestar prints the
 exact command for you to run instead. It never runs `playwright install`: the agent drives your installed Edge or
 Chrome. Full AI cannot install anything.
@@ -647,9 +647,9 @@ and the Start Menu folder, `.venv`, and the build output (`build\`, `dist\`, `lo
 
 | How | Command | What runs | Stop it |
 |---|---|---|---|
-| Desktop app (recommended) | `lodestar desktop` (the **Lodestar** shortcut) | The UI in its own window (Edge WebView2), the server and the monitor loop in one process. Port: the first free one from 8765. One window per data folder: starting it again shows that window (Windows). Its close button minimizes it to the taskbar (Windows; pref `close_to_taskbar`; pref `start_on_boot` opens it minimized when you sign in to Windows). | Setup > Updates > **Quit Lodestar** (or turn `close_to_taskbar` off and close the window). |
-| App in the browser | `lodestar app` | The monitor loop in the background and the UI in your browser, on port 8765. | Ctrl+C in its console. |
-| UI only | `lodestar ui` | The UI on http://127.0.0.1:8765, no monitor loop. | Ctrl+C. |
+| Desktop app (recommended) | `lodestar desktop` (the **Lodestar** shortcut) | The UI in its own window (Edge WebView2), the server and the monitor loop in one process. Port: the first free one from 8765. One Lodestar per data folder: starting it again (this, `app` or `ui`) closes the one before it and opens a fresh one (a second click within 10 seconds shows the one that just opened); if that one is busy (sending, scanning, applying, training, a job-site or account window open) or holds text you typed and did not save, it is shown instead, with the reason. It closes itself after 2 hours without you using it (pref `idle_close_minutes`, 0 = never). Its close button minimizes it to the taskbar (Windows; pref `close_to_taskbar`; pref `start_on_boot` opens it minimized when you sign in to Windows). | Setup > Updates > **Quit Lodestar** (or turn `close_to_taskbar` off and close the window). |
+| App in the browser | `lodestar app` | The monitor loop in the background and the UI in your browser, on port 8765. Closes itself when idle like the desktop app: as a monitor that nobody opens, set `idle_close_minutes` to 0 or use `lodestar run`. | Ctrl+C in its console, or Setup > Updates > **Quit Lodestar**. |
+| UI only | `lodestar ui` | The UI on http://127.0.0.1:8765, no monitor loop. Closes itself when idle. | Ctrl+C, or Setup > Updates > **Quit Lodestar**. |
 | Loop only | `lodestar run` (the **Lodestar monitor** shortcut) | The monitor loop in a console, every 30 minutes by default. No UI. | Ctrl+C or close the console. |
 | One cycle | `lodestar run --once` | One monitor cycle, then exit. For schedulers. | Ends by itself. |
 | In the background | the scheduled task (Windows) or cron line (macOS/Linux) | `run --once` every N minutes, app open or not. | `lodestar schedule remove`, or delete the cron line. |
@@ -876,7 +876,7 @@ code is 1 only in the last case.
 
 | Line | Fix |
 |---|---|
-| `module webview missing (pip install -e .[desktop])` | `.venv\Scripts\python.exe -m pip install -e ".[desktop]"`, or re-run `install.ps1`. Until then the UI opens in the browser. |
+| `module webview missing (pip install -e .[desktop])` | `.venv\Scripts\python.exe -m pip install --prefer-binary -e ".[desktop]"`, or re-run `install.ps1`. Until then the UI opens in the browser. |
 | `module pypdf missing (pip install -e .[pdf])` | Same with `.[pdf]`; needed only to import PDF resumes. |
 | `keyring backend` WARN (`fail.Keyring` or `null.Keyring`) | With `PYTHON_KEYRING_BACKEND` set to the null backend, that is your choice for a scratch run. Otherwise: no usable OS keyring (common on a headless Linux without a Secret Service). Keys cannot be stored in the vault; install and unlock a keyring, or put settings in `.env`. |
 | `[WARN] vault namespace ...; N stored secret(s) not found here (...)` | This data folder's name index lists secrets its keyring namespace does not hold: usually an own `LODESTAR_HOME` install from before Pass 17.1, whose secrets are under `lodestar`. Link them again, or set `LODESTAR_VAULT_SERVICE=lodestar` in the environment. |
@@ -1997,7 +1997,7 @@ until you accept it in a review.
 | File | Notes |
 |---|---|
 | `.docx` | Headings and list bullets are kept. |
-| `.pdf` | Needs the `pypdf` module. `install.bat`, `start.bat` and `install.sh` install it; after `start.sh` or a plain `pip install -e .`, run `pip install -e ".[pdf]"`. A scanned PDF has no text: "no text found ... (a scanned PDF needs OCR first)". |
+| `.pdf` | Needs the `pypdf` module. `install.bat`, `start.bat` and `install.sh` install it; after `start.sh` or a plain `pip install -e .`, run `pip install --prefer-binary -e ".[pdf]"`. A scanned PDF has no text: "no text found ... (a scanned PDF needs OCR first)". |
 | `.md`, `.txt` | Read as plain text. |
 | LinkedIn `.zip` | The "Download your data" archive. Only profile facts are read (Profile, Positions, Skills, Languages, Education, Certifications, Projects, email, phone); the archive itself, with messages and connections, is never stored. |
 | LinkedIn profile PDF | The profile's "Save to PDF" file. |
@@ -4312,7 +4312,7 @@ Lodestar needs Python 3.11 or newer (`requires-python = ">=3.11"` in `pyproject.
 2. Install Lodestar in editable mode with the extras you need:
 
    ```powershell
-   .venv\Scripts\python.exe -m pip install -e ".[all,e2e]"
+   .venv\Scripts\python.exe -m pip install --prefer-binary -e ".[all,e2e]"
    ```
 
    The extras are explained in [Manual install with pip](#manual-install-with-pip); `e2e` adds `playwright` and `coverage` for the browser
@@ -4460,7 +4460,7 @@ the default browser), starts the real server on a free 127.0.0.1 port, and opens
 1. Install the extra (once):
 
    ```powershell
-   .venv\Scripts\python.exe -m pip install -e ".[e2e]"
+   .venv\Scripts\python.exe -m pip install --prefer-binary -e ".[e2e]"
    ```
 
 2. Run the whole suite (uses your installed Microsoft Edge by default):
@@ -4702,7 +4702,7 @@ Where to look first:
 | Install and run | `lodestar` is not recognized | Run `.venv\Scripts\lodestar.exe ...` or `.venv\Scripts\python.exe -m lodestar ...`, or activate the venv first ([Running `lodestar` commands](#running-lodestar-commands)). |
 | Install and run | PowerShell refuses to run `start.ps1`, `install.ps1` or `Activate.ps1` | Script execution policy: use `powershell -ExecutionPolicy Bypass -File start.ps1`; instead of activating, call `.venv\Scripts\lodestar.exe` by path. |
 | Install and run | Double-clicking `dist\lodestar.exe` only flashes a console | Start it with a command: `.\dist\lodestar.exe desktop`. |
-| Install and run | The window does not open and the UI opens in the browser (`desktop window failed ...` or `desktop window needs pywebview`) | `pywebview` or the WebView2 runtime is missing (see `lodestar doctor`): `.venv\Scripts\python.exe -m pip install -e ".[desktop]"`, or install WebView2. The browser UI works the same. |
+| Install and run | The window does not open and the UI opens in the browser (`desktop window failed ...` or `desktop window needs pywebview`) | `pywebview` or the WebView2 runtime is missing (see `lodestar doctor`): `.venv\Scripts\python.exe -m pip install --prefer-binary -e ".[desktop]"`, or install WebView2. The browser UI works the same. |
 | Install and run | `lodestar app` or `lodestar ui` fails because port 8765 is in use (for example `PermissionError: [WinError 10013]`) | Another Lodestar or another program holds it. Close it, or pass `--port 8800`. `lodestar desktop` picks a free port by itself. |
 | Install and run | `no free port between 8765 and 8815` | Close other Lodestar windows, or `lodestar desktop --port N`. |
 | Install and run | The page shows `missing or wrong token; reload the Lodestar page` | The server restarted, so the per-launch token changed: reload the page. |
@@ -4767,7 +4767,7 @@ Where to look first:
 | Email | An edited email stays pending: it names your salary floor, or `... clashes with ...` | Remove the figure, or pick another interview slot, and approve again. |
 | Email | `emailing the digest needs your own address: connect your mailbox ...` | Connect a mailbox, or set `LODESTAR_NOTIFY_EMAIL`. |
 | Profile and documents | `No AI provider configured: Setup > Link an AI key ...` on a document action | Tailoring, cover letters, AI review, adjust, answer drafts, research and Studio requests need a key. Offline: **Build without AI**, `--no-ai` imports, `match`, `resume lint`, `resume audit`. |
-| Profile and documents | "PDF import needs pypdf" | `.venv\Scripts\python.exe -m pip install -e ".[pdf]"` in the install folder. |
+| Profile and documents | "PDF import needs pypdf" | `.venv\Scripts\python.exe -m pip install --prefer-binary -e ".[pdf]"` in the install folder. |
 | Profile and documents | "no text found in ... (a scanned PDF needs OCR first)" | The PDF is an image: import the .docx instead, or run OCR first. |
 | Profile and documents | "unsupported resume format" | Use .docx, .pdf, .md or .txt (or a LinkedIn .zip). |
 | Profile and documents | "fill in your profile first (Profile tab, or import a resume)", `Created ...profile.md. Fill in your full history there, then rerun.`, or a step's "your master profile is still the template" | Fill in `profile.md` or `lodestar profile import <resume>`; then Retry the step. |
@@ -4803,7 +4803,7 @@ Where to look first:
 | Developers | `test_feature_matrix` fails | A test is not named in `docs/TESTS.md`, a named test does not exist, or a row or Planned ID was removed ([The test matrix (docs/TESTS.md) and its guard](#the-test-matrix-docstestsmd-and-its-guard)). |
 | Developers | `test_pass17_viewer.RealEdge` fails with `no PDF written (exit 0)` | Seen when the suite runs inside a restricted or sandboxed shell; run it from a normal PowerShell window. |
 | Developers | A test passes alone but fails in the full run | A monkeypatched module attribute was not restored: restore it in a `finally` block. |
-| Developers | E2E suite skips: `playwright is not installed` | `.venv\Scripts\python.exe -m pip install -e ".[e2e]"`. |
+| Developers | E2E suite skips: `playwright is not installed` | `.venv\Scripts\python.exe -m pip install --prefer-binary -e ".[e2e]"`. |
 | Developers | E2E suite skips: `no msedge browser for Playwright` | `$env:LODESTAR_E2E_BROWSER = "chromium"` plus `.venv\Scripts\python.exe -m playwright install chromium`. |
 | Developers | An E2E test fails on a console error | Open the screenshot and HTML in `tests/e2e/_artifacts/`, then rerun headed. |
 | Developers | CI fails at pyflakes | Run `.venv\Scripts\python.exe -m pyflakes lodestar tests` locally and fix each line. |

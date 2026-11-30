@@ -2,14 +2,13 @@
 training gate, the export's folder and result, a resumed job's stale progress, promote / rollback that can be undone,
 comparable scores, a held-out set that never moves, retract that holds, the floor in an edited example, odd Ollama
 answers. The app: a POST body with a negative length, restore while the windowless launcher holds its log, the browser
-fallback without a console, one window per data folder, one pip at a time, the CLI's messages instead of tracebacks,
+fallback without a console, one pip at a time, the CLI's messages instead of tracebacks,
 the update gate's .env. Fakes come from the real producers' shapes; every patch is put back."""
 import contextlib
 import io
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import tempfile
@@ -737,62 +736,6 @@ class Desktop(unittest.TestCase):
         with patched(desktop, MINIMIZES=False):  # macOS: False here also vetoes Cmd+Q and a sign-out
             self.assertIsNone(desktop._on_closing(W()))
 
-    @unittest.skipUnless(os.name == "nt", "a Windows named mutex")
-    def test_a_second_start_brings_the_open_window_forward_instead(self):
-        code = ("import sys; from lodestar import desktop; desktop._running = lambda: {'pid': 1, 'port': 4321, 'since': 0}; "
-                "desktop._raise_window = lambda pid: print('raised') or True; print(desktop.already_open())")
-        env = os.environ | {"LODESTAR_HOME": tempfile.mkdtemp(prefix="lodestar-one-"), "LODESTAR_VAULT_SERVICE": ""}
-
-        def start():
-            return subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True,
-                                  creationflags=subprocess.CREATE_NO_WINDOW, timeout=60).stdout.split()
-        self.assertEqual(start(), ["False"])  # nobody has it
-        hold = subprocess.Popen([sys.executable, "-c", "import sys; from lodestar import desktop; "
-                                 "print(desktop.already_open(), flush=True); sys.stdin.read()"], cwd=ROOT, env=env,
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                                creationflags=subprocess.CREATE_NO_WINDOW)
-        try:
-            self.assertEqual(hold.stdout.readline().strip(), "False")
-            self.assertEqual(start(), ["raised", "True"])  # the second one ends; one loop per data folder
-            # no window (the browser fallback): its page is opened, never another server
-            quiet = socket.create_server(("127.0.0.1", 0))  # accepts, never answers: a server that was shut down or hangs
-            srv = web.start_server(0)
-            base = ("import sys; from lodestar import desktop; desktop.WAIT = 3; desktop._running = lambda: {'pid': 1, 'port': %d, "
-                    "'since': 0}; desktop._raise_window = lambda pid: False; desktop.webbrowser.open = print; "
-                    "print(desktop.already_open())")
-            code = base % srv.server_address[1]
-            self.assertEqual(start(), [f"http://127.0.0.1:{srv.server_address[1]}/", "True"])
-            srv.shutdown()
-            srv.server_close()
-            code = base % quiet.getsockname()[1]
-            self.assertEqual(start(), ["False"])  # a dead page was opened and every later start refused
-            quiet.close()
-            # nothing answers (hung): this start goes on, but holds its place so the next one sees it
-            code = ("import sys; from lodestar import desktop; desktop.WAIT = 0.5; desktop._running = lambda: None; "
-                    "print(desktop.already_open(), bool(desktop._MUTEX))")
-            self.assertEqual(start(), ["False", "True"])
-            code = ("import sys, os; from lodestar import desktop, config; desktop.WAIT = 0.5; desktop._running = lambda: None; "
-                    "(config.HOME / '.deps.lock').write_text(str(os.getpid())); print(desktop.already_open()); "
-                    "(config.HOME / '.deps.lock').unlink()")
-            self.assertEqual(start(), ["True"])  # still installing its window: never a second server beside it
-            code = ("import sys; from lodestar import desktop; desktop._running = lambda: None; desktop._raise_window = "
-                    "lambda pid: False; print(desktop.already_open())")
-            env2 = env | {"LODESTAR_HOME": tempfile.mkdtemp(prefix="lodestar-two-")}
-            r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env2, capture_output=True, text=True,
-                               creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)
-            self.assertEqual(r.stdout.split(), ["False"])  # another data folder is another Lodestar
-        finally:
-            hold.communicate(input="", timeout=30)
-        self.assertEqual(start(), ["False"])  # freed with the process
-        ending = subprocess.Popen([sys.executable, "-c", "from lodestar import desktop; import time; "
-                                   "print(desktop.already_open(), flush=True); time.sleep(2)"], cwd=ROOT, env=env,
-                                  stdout=subprocess.PIPE, text=True, creationflags=subprocess.CREATE_NO_WINDOW)
-        self.assertEqual(ending.stdout.readline().strip(), "False")
-        code = ("from lodestar import desktop; import time; t = time.time(); desktop._running = lambda: None; "
-                "print(desktop.already_open(), time.time() - t < 12)")
-        self.assertEqual(start(), ["False", "True"])  # Quit, then reopened at once: it starts when the old one is gone
-        ending.communicate(timeout=30)
-
     def test_the_running_window_is_found_by_its_own_process(self):
         self.addCleanup(lambda: (config.HOME / "procs" / "desktop.json").unlink(missing_ok=True))
         self.assertIsNone(desktop._running())
@@ -812,7 +755,11 @@ class Desktop(unittest.TestCase):
         self.assertTrue(f.is_file())  # another process's announcement is not ours to remove
         desktop.announce(4321)
         desktop.retire()
-        self.assertFalse(f.is_file())
+        if os.name == "nt":  # nothing to ask or show any more, but a process that hangs while ending can still be found
+            self.assertEqual(json.loads(f.read_text(encoding="utf-8")) | {"since": 0}, 
+                             {"pid": os.getpid(), "port": 0, "since": 0, "window": False})
+        else:
+            self.assertFalse(f.is_file())
 
     def test_turning_start_on_boot_off_clears_a_leftover_entry(self):
         calls = []
@@ -863,6 +810,18 @@ class Packages(unittest.TestCase):
         self.assertTrue(deps.due("desktop"))  # tomorrow it may try again
         with patched(deps.importlib.util, find_spec=lambda n: object()):
             self.assertFalse(deps.due("desktop"))  # nothing missing
+
+    def test_every_install_prefers_a_prebuilt_package(self):
+        # lxml 6.2.1 came out without a Windows wheel for 3.14: plain pip tried to compile C, and the install failed
+        for f in ("install.ps1", "install.sh", "start.ps1", "start.sh", "lodestar/updater.py", "lodestar/deps.py"):
+            hits = [x for x in (ROOT / f).read_text(encoding="utf-8").splitlines()
+                    if "pip" in x and "install" in x and (" -e " in x or '"-e"' in x or "*miss" in x)]
+            self.assertTrue(hits, f)
+            for line in hits:
+                self.assertIn("--prefer-binary", line, f)
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn('PIP_PREFER_BINARY: "1"', ci)
+        self.assertIn("fail-fast: false", ci)  # the first failure cancelled the other seven jobs and hid what they found
 
     def test_an_install_without_pyproject_is_not_an_error(self):
         deps.REQUIREMENTS = {}

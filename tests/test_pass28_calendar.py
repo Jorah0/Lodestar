@@ -23,6 +23,11 @@ from lodestar import apply, calendar_busy, careers, oauth, settings, util  # noq
 TOMORROW = (datetime.now() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def setUpModule():  # again as its tests start: a run that passes midnight imported it yesterday
+    global TOMORROW
+    TOMORROW = (datetime.now() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 class Busy(Base):
     def fake(self, answer=None, error=None):
         self.calls = []

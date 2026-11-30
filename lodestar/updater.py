@@ -343,7 +343,7 @@ def _run(cmd: list, cwd: Path, timeout: int, env: dict | None = None) -> str:
 
 def _pip(repo: Path) -> None:
     """pyproject.toml changed: reinstall the checkout in this interpreter (dependencies and the lodestar command)."""
-    _run([sys.executable, "-m", "pip", "install", "--quiet", "-e", str(repo)], repo, 900)
+    _run([sys.executable, "-m", "pip", "install", "--quiet", "--prefer-binary", "-e", str(repo)], repo, 900)
 
 
 def _gate(repo: Path) -> None:

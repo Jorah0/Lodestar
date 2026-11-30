@@ -43,6 +43,11 @@ class MailView(E2ETestCase):
         self.idle()
         self.page.wait_for_selector('#inboxList iframe.mailhtml')
         self.assertIn("<b>great news</b>", card.locator("iframe.mailhtml").get_attribute("srcdoc"))
+        # unfolded and refreshed in one go: the browser's toggle event comes later, and the fold must already be known
+        self.assertTrue(self.page.evaluate("""pid => { const d = () => [...document.querySelectorAll('#inboxList > .item')].find(
+            e => e.querySelector('.hd > b').textContent === '#' + pid).querySelector('details.mailfold');
+            d().open = false; INBOX_MAIL_OPEN.delete(pid); d().querySelector('summary').click(); renderInbox(); return d().open }""", pid))
+        self.idle()
         self.page.evaluate("renderInbox()")  # the 60 s refresh keeps it open
         self.assertEqual(card.locator("details.mailfold[open] iframe.mailhtml").count(), 1)
         # last: Show images lifts the block for this email (the tracker host never resolves: .example)

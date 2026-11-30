@@ -167,6 +167,12 @@ class Helpers(E2ETestCase):
         self.go("setup")
         self.menu("setup", None, "#setup")
         self.assertEqual(self.overflow(), [])
+        self.page.add_style_tag(content="* { letter-spacing: .12em }")  # wider glyphs, as with Linux's fonts (CI)
+        for tab in self.page.eval_on_selector_all("nav button[data-tab]", "b => b.map(x => x.dataset.tab)"):
+            self.page.evaluate("t => go(t)", tab)
+            self.settle()
+            self.page.evaluate("document.querySelectorAll('section.on > .aihead details').forEach(d => d.open = true)")
+            self.assertEqual(self.overflow(), [], tab)
 
 
 if __name__ == "__main__":

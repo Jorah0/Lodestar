@@ -3,6 +3,7 @@
 Long-running AI actions run in a thread and are polled via /api/tasks/<id> so the page never blocks.
 """
 import json
+import os
 import re
 import secrets
 import threading
@@ -50,7 +51,12 @@ TASK_LOCK = threading.Lock()
 DOC_NAMES = {"resume.md", "cover_letter.md", "interview_prep.md", "research.md", "offer.md", "mock_interview.md", "form_answers.md"}  # editable per-job files
 TASKS: dict[str, dict] = {}
 RESTART = None  # lodestar desktop sets this (desktop.relaunch): Setup > Updates then offers a Restart button
-QUIT = None  # lodestar desktop sets this (desktop.quit): Setup > Updates then offers Quit Lodestar
+QUIT = None  # lodestar desktop, app and ui set this (desktop.quit, serve): Setup > Updates then offers Quit Lodestar
+USED = [0]  # grows with everything you do (a click, a key, anything the page posts): desktop.watch_idle
+POSTING: set = set()  # the requests being answered now (desktop.at_work)
+UNSAVED: dict = {}  # page id -> ticks left since that page last said it holds typed text nobody saved (desktop.at_work)
+UNSAVED_TICKS = 10  # of 30 s (desktop.watch_idle). A page says so every minute; one that stopped was closed. Ticks, not
+# a clock: a laptop that slept for hours wakes with the text still protected
 COACH = ("You are a sharp, practical career coach and job-search strategist. Use the candidate's profile and tracker "
          "below to give specific, actionable advice. Be brief and direct.")
 
@@ -1076,6 +1082,26 @@ def state() -> dict:
 MAX_BODY = 40_000_000  # a JSON POST body (an upload is base64 in JSON: the 25 MB file limit plus its encoding)
 
 
+def _active(p: dict) -> None:
+    page = str(p.get("id") or "")[:40]
+    USED[0] += p.get("used") is True
+    UNSAVED.pop(page, None)
+    if p.get("unsaved") is True and len(UNSAVED) < 50:
+        UNSAVED[page] = UNSAVED_TICKS
+
+
+def age_unsaved() -> None:
+    for page, left in list(UNSAVED.items()):
+        if left > 1:
+            UNSAVED[page] = left - 1
+        else:
+            UNSAVED.pop(page, None)
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"  # on Windows it lets a second server share the port, and take its requests
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 30  # seconds a connection may sit idle: a silent socket (on the phone listener's LAN) frees its thread
 
@@ -1086,6 +1112,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             super().finish()
         finally:  # one thread per request: roll back what a failed write left open and close its connection
+            POSTING.discard(self)
             db.release()
 
     def _public(self) -> bool:
@@ -1459,6 +1486,8 @@ class Handler(BaseHTTPRequestHandler):
         eid = extension.verify(self.headers.get("X-Lodestar-Ext"), origin, "POST", port, path, raw)
         if not eid:
             return self._json({"error": "not paired"}, 401)
+        USED[0] += 1
+        POSTING.add(self)
         if path == "/api/ext/autofill" and (wait := pacing.check(p.get("url"))):  # pass 36: paced job sites
             return self._json({"error": wait}, 429)
         try:
@@ -1495,6 +1524,9 @@ class Handler(BaseHTTPRequestHandler):
             n = self.headers.get("Content-Length") or ""
             self.rfile.read(min(int(n), 1_000_000) if n.isdigit() else 0)  # drained: an unread body resets the socket on Windows
             return self._json({"error": "missing or wrong token; reload the Lodestar page"}, 403)
+        if path != "/api/active":  # its own body says whether you did something
+            USED[0] += 1
+            POSTING.add(self)
         try:
             p = self._body()
             parts = path.split("/")
@@ -1997,14 +2029,24 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError(f"not now: {why}; try again in a moment")
                 threading.Timer(0.5, RESTART).start()  # after this answer has left
                 self._json({"ok": True})
-            elif path == "/api/desktop/quit":  # desktop app only: the close button minimizes, this really quits
+            elif path == "/api/desktop/quit":  # desktop, app and ui: the close button minimizes, this really quits
                 from .updater import busy
 
                 if QUIT is None:
-                    raise ValueError("Quit is offered in the desktop app only")
-                if why := busy(include_update=True):  # never mid-update
+                    raise ValueError("Quit is not offered here: this server was not started by lodestar desktop, app or ui")
+                if "pid" in p:  # a newer start asks (desktop._ask_quit), not your click: nothing in flight, nothing unsaved
+                    from . import desktop
+
+                    if not desktop.is_me(p["pid"]):
+                        return self._json({"error": "another process"}, 409)
+                    if why := desktop.at_work(self):
+                        raise ValueError(why)
+                elif why := busy(include_update=True):  # never mid-update
                     raise ValueError(f"not now: {why}; try again in a moment")
                 threading.Timer(0.5, QUIT).start()
+                self._json({"ok": True})
+            elif path == "/api/active":  # {id, used, unsaved}: the page, while you use it and once a minute
+                _active(p)
                 self._json({"ok": True})
             elif path.startswith("/api/pipeline/") and len(parts) == 5:  # skip {stage, on} | questions {lines}
                 jid, op = int(parts[3]), parts[4]
@@ -2227,18 +2269,32 @@ def _open_path(target: Path) -> None:
 
 def start_server(port: int = 8765) -> ThreadingHTTPServer:
     """Serve on a daemon thread and return the server (the desktop window and tests use this)."""
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    srv = Server(("127.0.0.1", port), Handler)
     threading.Thread(target=srv.serve_forever, daemon=True, name="lodestar-http").start()
     return srv
 
 
 def serve(port: int = 8765, open_browser: bool = True) -> None:
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    from . import desktop, labtrain
+
+    global QUIT
+    try:
+        srv = Server(("127.0.0.1", port), Handler)
+    except OSError as e:
+        raise SystemExit(f"port {port} is in use: start with --port and another number ({e})") from None
+    QUIT = srv.shutdown
     url = f"http://127.0.0.1:{port}"
-    print(f"Lodestar ui at {url}  (Ctrl-C to stop)")
+    print(f"Lodestar ui at {url}  (Ctrl-C to stop)", flush=True)
+    desktop.announce(port)
+    watch = desktop.watch_idle(QUIT)
     if open_browser:
         webbrowser.open(url)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        watch.set()
+        labtrain.pause_all()  # like the desktop app: training checkpoints and stops (resume it from the lab)
+        srv.server_close()
+        desktop.retire()  # after the port is free: the next start may use the same one

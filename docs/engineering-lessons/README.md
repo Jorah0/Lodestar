@@ -54,3 +54,5 @@ Approved by: <name, when adopted>
 | [0011](0011-a-red-verify-must-not-be-committed.md) | A safety guard was stubbed out and committed while verify was red | hook (proposed, `.githooks/pre-commit`) | proposed |
 | [0012](0012-busy-is-not-missing-or-corrupt.md) | A file another thread is replacing is busy, not missing or corrupt: loaders read through `util.read_shared` | test (`test_run_review`) + rule (CLAUDE.md) | proposed |
 | [0013](0013-fakes-come-from-the-real-producer.md) | A fake with a shape no producer emits proves nothing; a page change needs the full verify | test (`test_run_review`) + rule (CLAUDE.md) | proposed |
+| [0014](0014-a-local-pass-is-not-a-ci-pass.md) | A local pass is not a CI pass: read the CI run of the commit, and let every matrix job report | test (`test_run_review`) + CI | proposed |
+| [0015](0015-what-is-known-about-a-process-ends-with-it.md) | What is known about a process ends with that process: test a third one, a clock that jumped, an answer from somebody else | test (`test_one_instance`) | proposed |

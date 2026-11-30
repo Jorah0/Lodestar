@@ -14,7 +14,9 @@ QUIT = False  # set by quit() / relaunch(): the next close really closes (else c
 STOP = threading.Event()  # set by quit(): ends the browser fallback, which has no window to close
 MINIMIZES = os.name == "nt"  # elsewhere a vetoed close also blocks Cmd+Q and the session's end: the close button closes
 _MUTEX = None  # this process's hold on "one desktop window per data folder" (already_open)
-WAIT = 20  # seconds a second start waits for the first one's window (already_open)
+WAIT = 20  # seconds a start waits for the one before it to end; then it is ended by force (already_open)
+PATIENCE = 5  # seconds it keeps asking one that is busy; then that one stays, and is shown instead
+FRESH = 10  # one opened this many seconds ago is a double click on the shortcut: shown, never replaced
 _MIN_THREADS: list = []  # the minimize threads _on_closing starts (tests join the last one)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"  # per user: no admin rights, removed by toggling off
 
@@ -75,8 +77,9 @@ def quit() -> None:  # noqa: A001 (the desktop app's own Quit, not the builtin)
         pass
 
 
-def announce(port: int) -> None:
-    """The desktop app's server is up: who runs it and where, for a second start (already_open)."""
+def announce(port: int, window: bool = False) -> None:
+    """Who runs this data folder's Lodestar and where, for the next start (already_open). Port 0: starting or ending;
+    window: it opens a window of its own (else its page is in the browser)."""
     import json
     import time
 
@@ -84,7 +87,9 @@ def announce(port: int) -> None:
     from .config import HOME
 
     try:
-        util.write_atomic(HOME / "procs" / "desktop.json", json.dumps({"pid": os.getpid(), "port": port, "since": time.time()}))
+        (HOME / "procs").mkdir(exist_ok=True)
+        util.write_atomic(HOME / "procs" / "desktop.json", json.dumps(
+            {"pid": os.getpid(), "port": port, "since": time.time(), "window": window}))
     except OSError:
         pass
 
@@ -106,7 +111,8 @@ def _running() -> dict | None:
 
 
 def retire() -> None:
-    """The desktop app is ending: nothing to bring forward any more."""
+    """This Lodestar is ending: no page to show any more, but the next start still knows which process to wait for (and
+    to end, should it hang here)."""
     import json
 
     from .config import HOME
@@ -114,9 +120,218 @@ def retire() -> None:
     f = HOME / "procs" / "desktop.json"
     try:
         if json.loads(f.read_text(encoding="utf-8"))["pid"] == os.getpid():
-            f.unlink()
+            announce(0) if os.name == "nt" else f.unlink()  # elsewhere nothing tells a reused pid from the old process
     except (OSError, ValueError, KeyError, TypeError):
         pass
+
+
+def at_work(asking=None) -> str | None:
+    """Why this Lodestar must not be closed by itself (a newer start, the idle limit): something is in flight, or typed
+    text is not saved. None: nothing would be lost. Quit (your click, which asks) looks at updater.busy alone.
+    asking: the request that wants to know (it is not in its own way)."""
+    import sys
+
+    from . import accounts, apply_agent, db, labtrain, loop, updater, web
+
+    try:
+        if why := updater.busy(include_update=True):
+            return why
+        if loop.HOLD.locked():
+            return "the monitor is checking mail and searches"
+        if any(r["state"] != "queued" and apply_agent.alive(r) for r in db.live_runs()):
+            return "the apply agent has an application open"
+        if accounts.session_live():
+            return "an account window is open"
+        if any(j and j["status"] == "running" and labtrain._alive(j) for j in labtrain.jobs(200)):
+            return "Model lab is training"
+        if len(getattr(sys.modules.get("webview"), "windows", ())) > 1:
+            return "a job-site window is open"
+        if any(t.name.startswith("pipeline-") for t in threading.enumerate()):
+            return "a pipeline step is running"
+        if any(r is not asking for r in list(web.POSTING)):
+            return "a request is being answered"
+        if web.UNSAVED:
+            return "text you typed is not saved"
+    except (Exception, SystemExit) as e:
+        return f"could not tell whether something is running ({e})"
+    return None
+
+
+def watch_idle(quit_, tick: float = 30, counts: float = 30) -> threading.Event:
+    """Close this Lodestar (quit_) after pref idle_close_minutes without you using it; at_work() only puts that off.
+    Counted in ticks, so the hours a laptop sleeps are not idle time. Returns the event that ends the watch."""
+    from . import db, log, settings, util, web
+
+    end = threading.Event()
+
+    def watch():
+        idle, seen = 0.0, web.USED[0]
+        while not end.wait(tick):
+            web.age_unsaved()
+            idle, seen = (idle + counts if web.USED[0] == seen else 0.0), web.USED[0]
+            try:
+                limit = settings.pref("idle_close_minutes") * 60
+                if not limit or idle < limit or at_work():
+                    continue
+                log.get("desktop").info("closing: not used for %d minutes", idle // 60)
+                if settings.pref("desktop_notifications"):
+                    util.desktop_notify("Lodestar closed", f"You had not used it for {idle / 60:.0f} minutes. Open it again any "
+                                        "time (Tools > Preferences > Close when idle).")
+                return quit_()
+            except (Exception, SystemExit):
+                log.get("desktop").exception("idle check")
+            finally:
+                db.release()
+    threading.Thread(target=watch, daemon=True, name="lodestar-idle").start()
+    return end
+
+
+def is_me(pid) -> bool:
+    return pid == os.getpid()
+
+
+def _ask_quit(d: dict) -> bool | str | None:
+    """Ask that Lodestar to close: True (it does), why it will not now, False (another Lodestar answers on its port), or
+    None (no answer)."""
+    import http.client
+    import json
+    import re
+    import urllib.error
+    import urllib.request
+
+    base, o = f"http://127.0.0.1:{int(d['port'])}", urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with o.open(base + "/", timeout=3) as r:
+            token = re.search(rb'LODESTAR_TOKEN = "([^"]+)"', r.read(2_000_000))
+        if not token:
+            return None
+        req = urllib.request.Request(base + "/api/desktop/quit", json.dumps({"pid": int(d["pid"])}).encode(),
+                                     {"Content-Type": "application/json", "X-Lodestar-Token": token.group(1).decode()})
+        try:
+            with o.open(req, timeout=5) as r:
+                return True if json.loads(r.read(100_000)).get("ok") else None
+        except urllib.error.HTTPError as e:
+            with e:
+                said = json.loads(e.read(100_000)).get("error") or None
+                return False if e.code == 409 else said if e.code == 400 else None
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):  # nothing, or another program, is there
+        return None
+
+
+def _claim(beside: bool = False) -> bool:
+    """Take "the Lodestar of this data folder". Windows: a named mutex, freed by Windows however the process ends.
+    Elsewhere: nobody else is announced. beside: hold it next to one that will not end, so the next start sees this one."""
+    global _MUTEX
+    if os.name != "nt":
+        return _running() is None
+    import ctypes
+    import hashlib
+
+    from .config import HOME
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype, k32.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+    k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    name = "Local\\Lodestar-" + hashlib.sha256(os.path.normcase(os.path.realpath(HOME)).encode()).hexdigest()[:16]
+    ctypes.set_last_error(0)
+    h = k32.CreateMutexW(None, 0, name)
+    if h and not beside and ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: someone else's. Not kept while waiting, so two
+        k32.CloseHandle(h)  # waiting starts never take each other for the running one
+        return False
+    _MUTEX = h
+    return True
+
+
+def already_open() -> bool:
+    """One Lodestar per data folder (desktop, app, ui): this start ends the one before it, asking first and by force when
+    it hangs. True: this start should end instead, because that one only just opened (a double click) or would lose
+    something (at_work, _in_flight): it is shown, with the reason."""
+    import time
+
+    from . import labtrain, updater
+
+    if _MUTEX:
+        return False
+    until = time.monotonic() + (10 if os.environ.pop("LODESTAR_RESTART", "") else 0)  # a Restart: the old one is ending
+    while not (mine := _claim()) and time.monotonic() < until:
+        time.sleep(0.25)
+    until, last, agreed, refused, why, due = time.monotonic() + WAIT, None, False, None, None, False
+    while not mine and time.monotonic() < until:
+        if d := _running():
+            if not last or last["pid"] != d["pid"]:  # another start got in first: nothing said so far was about it
+                agreed, refused, why = False, None, None
+            if not last or (last["pid"], last["since"]) != (d["pid"], d["since"]):  # new, or a step further (its server is up)
+                until, due = time.monotonic() + WAIT + PATIENCE, time.monotonic() + WAIT / 2
+            last, age = d, time.time() - float(d["since"])
+            if age < FRESH and _show(d):
+                return True
+            # asked once it is no longer fresh; a window still on its way gets half the wait, and is asked in any case
+            if int(d["port"]) and not agreed and age >= FRESH and (
+                    time.monotonic() >= due or not d.get("window") or _has_window(d)):
+                r = _ask_quit(d)
+                if r is True:
+                    agreed, why, until = True, None, time.monotonic() + WAIT
+                elif isinstance(r, str):
+                    refused, why = refused or time.monotonic(), r
+                    if time.monotonic() - refused > PATIENCE:
+                        return _stays(d, r)
+                elif r is False and os.name == "nt":  # alive, and out of reach: its port answers for another data folder
+                    return _stays(d, "its page cannot be reached; close it with Setup > Updates > Quit Lodestar")
+        time.sleep(0.25)
+        mine = _claim()
+    if not mine and last and (d := _running()) and d["pid"] == last["pid"]:
+        if why := why or _in_flight():  # it said so, or it hangs and still holds something that must not be cut in half
+            return _stays(last, why)
+        if os.name == "nt" or agreed:  # elsewhere nothing tells a reused pid from the old process
+            _end(int(last["pid"]))
+            labtrain.pause_all()  # its training workers are processes of their own
+        until = time.monotonic() + 5
+        while not (mine := _claim()) and time.monotonic() < until:
+            time.sleep(0.25)
+    if not mine:
+        if why := updater.updating():
+            return _stays(None, why)
+        _claim(beside=True)
+    announce(0)
+    return False
+
+
+def _in_flight() -> str | None:
+    """What another process of this data folder is in the middle of, as far as the disk says: an install, an update, a
+    restore, a mail scan, an Inbox action, an application. Each of them expires (its holder died, or half an hour passed)."""
+    from . import apply_agent, db, updater
+
+    try:
+        if why := updater.busy(include_update=True):
+            return why
+        if any(r["state"] != "queued" and apply_agent.alive(r) for r in db.live_runs()):
+            return "the apply agent has an application open"
+    except (Exception, SystemExit):
+        pass  # an unreadable database says nothing about a process that hangs
+    finally:
+        db.release()
+    return None
+
+
+def _stays(d: dict | None, why: str) -> bool:
+    from . import util
+
+    if d:
+        _show(d)
+    msg = f"Lodestar was already open and stays open: {why}"
+    print(msg)
+    util.desktop_notify("Lodestar", msg)
+    return True
+
+
+def _show(d: dict) -> bool:
+    """Bring that Lodestar forward: its window, or (app, ui, the browser fallback) its page when it answers."""
+    if _raise_window(int(d["pid"])):
+        return True
+    if d.get("window") or not int(d["port"]) or not _answers(int(d["port"])):
+        return False  # its window is still opening, or there is nothing to show
+    webbrowser.open(f"http://127.0.0.1:{int(d['port'])}/")
+    return True
 
 
 def _answers(port: int) -> bool:
@@ -130,62 +345,24 @@ def _answers(port: int) -> bool:
         return False
 
 
-def already_open() -> bool:
-    """Another desktop app of this data folder runs: its window (or, in the browser fallback, its page) was brought
-    forward, and this start should end (two would run two monitor loops; the close button only minimizes, so a second
-    click on the shortcut is how it happens). A Windows named mutex per data folder, freed by Windows however the
-    process ends. Nothing answers for WAIT seconds (hung): False, and this start goes on. Elsewhere: False."""
-    global _MUTEX
-    if os.name != "nt" or _MUTEX:
-        return False
-    import ctypes
-    import hashlib
-    import time
+def _end(pid: int) -> None:
+    """That process only, never its tree: after a Restart this one is its child."""
+    import signal
 
-    from . import util
-    from .config import HOME
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateMutexW.restype, k32.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
-    k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
-    name = "Local\\Lodestar-" + hashlib.sha256(os.path.normcase(os.path.realpath(HOME)).encode()).hexdigest()[:16]
-
-    def alone() -> bool:
-        global _MUTEX
-        ctypes.set_last_error(0)
-        h = k32.CreateMutexW(None, 0, name)
-        if h and ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS: someone else's. Not kept while waiting, so
-            k32.CloseHandle(h)  # two waiting starts never take each other for the running one
-            return False
-        _MUTEX = h
-        return True
-    until = time.monotonic() + (10 if os.environ.pop("LODESTAR_RESTART", "") else 0)  # a Restart: the old one is ending
-    while not alone():
-        if time.monotonic() >= until:
-            break
-        time.sleep(0.25)
-    else:
-        return False
-    until = time.monotonic() + WAIT
-    while time.monotonic() < until:
-        if d := _running():
-            if _raise_window(int(d["pid"])):
-                return True
-            # its server is up and there is no window: the browser fallback. It must answer: after Quit (or hung) the
-            # socket still accepts for a while
-            if time.time() - float(d["since"]) > 10 and _answers(int(d["port"])):
-                webbrowser.open(f"http://127.0.0.1:{int(d['port'])}/")
-                return True
-        time.sleep(0.25)  # the first start may still be opening its window, or ending after Quit
-        if alone():
-            return False
-    _MUTEX = k32.CreateMutexW(None, 0, name)  # this start goes on beside a hung one: the next must see it
-    lock = HOME / ".deps.lock"
-    return lock.is_file() and not util.lock_abandoned(lock)  # still installing its window package: it opens by itself
+    try:
+        os.kill(pid, signal.SIGTERM)  # on Windows: TerminateProcess
+    except OSError:
+        pass
 
 
-def _raise_window(pid: int) -> bool:
+def _has_window(d: dict) -> bool:
+    return _raise_window(int(d["pid"]), raise_=False)
+
+
+def _raise_window(pid: int, raise_: bool = True) -> bool:
     """Bring that process's Lodestar window (WinForms, titled exactly 'Lodestar') forward; False when it has none."""
+    if os.name != "nt":
+        return False
     import ctypes
     from ctypes import wintypes
 
@@ -203,7 +380,7 @@ def _raise_window(pid: int) -> bool:
                 found.append(hwnd)
         return not found
     u32.EnumWindows(each, 0)
-    for hwnd in found:
+    for hwnd in found if raise_ else ():
         u32.ShowWindow(hwnd, 9)  # SW_RESTORE
         u32.SetForegroundWindow(hwnd)
     return bool(found)
@@ -280,6 +457,7 @@ def open_window(port: int, title: str = "Lodestar", minimized: bool = False) -> 
         import webview
     except ImportError:
         print("desktop window needs pywebview (pip install pywebview, or pip install -e .[desktop]); opening the browser")
+        announce(port)
         _browser(url)
         return
     try:
@@ -305,6 +483,7 @@ def open_window(port: int, title: str = "Lodestar", minimized: bool = False) -> 
         webview.start(icon=window_icon(), private_mode=False)  # the emblem: .ico on Windows, PNG on GTK / Qt
     except Exception as e:  # missing WebView2 runtime, headless session, etc.
         print(f"desktop window failed ({e}); opening the browser instead")
+        announce(port)
         _browser(url)
 
 

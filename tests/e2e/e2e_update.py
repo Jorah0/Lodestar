@@ -105,6 +105,80 @@ class Updates(E2ETestCase):
         self.assertIn("close_to_taskbar", keys)  # both options are in Tools > Preferences
         self.assertIn("start_on_boot", keys)
 
+    def test_using_the_page_keeps_lodestar_open_and_typed_text_is_protected(self):
+        from lodestar import desktop
+
+        pg = self.page
+        self.addCleanup(web.UNSAVED.clear)
+        web.UNSAVED.clear()
+        n = web.USED[0]
+        pg.evaluate("load()")  # the minute refresh
+        pg.evaluate("activePing(false)")
+        pg.evaluate("document.dispatchEvent(new Event('keydown'))")  # a script's event is not you
+        self.idle()
+        self.assertEqual(web.USED[0], n)
+        pg.evaluate("ACTIVE.at = 0")  # opening the Setup tab was a click
+        pg.keyboard.press("Shift")
+        self.idle()
+        self.assertEqual(web.USED[0], n + 1)
+        pg.mouse.wheel(0, 10)
+        self.idle()
+        self.assertEqual(web.USED[0], n + 1)  # at most every 30 s
+        self.assertEqual(web.UNSAVED, {})
+        self.go("profile")
+        pg.locator("#pText").press_sequentially("x")
+        self.idle()
+        self.assertEqual(len(web.UNSAVED), 1)
+        self.assertIn("not saved", desktop.at_work() or "")
+        web.UNSAVED.clear()
+        pg.evaluate("activePing(false)")  # the minute's reminder, whether or not you are there
+        self.idle()
+        self.assertEqual(len(web.UNSAVED), 1)
+        pg.evaluate("$('#pText').value = PROFILE_LOADED; activePing(false)")
+        self.idle()
+        self.assertEqual(web.UNSAVED, {})
+        self.assertIn("idle_close_minutes", pg.evaluate("Object.keys(S.prefs)"))
+
+    def test_text_typed_anywhere_is_protected_until_the_server_has_it(self):
+        pg = self.page
+        self.addCleanup(web.UNSAVED.clear)
+        web.UNSAVED.clear()
+        for tab, box in (("answers", "#bA"), ("stories", "#stSituation")):
+            at = pg.evaluate("b => document.querySelector(b).closest('section').id", box)
+            self.go(at)
+            pg.evaluate("b => { for (let e = document.querySelector(b); e; e = e.parentElement) if (e.tagName === 'DETAILS') e.open = true }", box)
+            pg.locator(box).press_sequentially("Led the migration")
+            self.idle()
+            self.assertEqual(len(web.UNSAVED), 1, box)
+            pg.evaluate("b => { document.querySelector(b).value = ''; activePing(false) }", box)
+            self.idle()
+            self.assertEqual(web.UNSAVED, {}, box)
+        self.go(pg.evaluate("document.querySelector('#bA').closest('section').id"))
+        pg.locator("#bQ").press_sequentially("Why this team?")
+        pg.locator("#bA").press_sequentially("Because of the work")
+        self.idle()
+        self.assertEqual(len(web.UNSAVED), 1)
+        pg.evaluate("api('/api/answers', { question: 'Why this team?', answer: 'Because of the work' }).then(() => activePing(false))")
+        self.idle()
+        self.assertEqual(pg.input_value("#bA"), "Because of the work")  # still in the box, and saved: nothing to lose
+        self.assertEqual(web.UNSAVED, {})
+        pg.locator("#bA").press_sequentially(" you do")  # changed again
+        self.idle()
+        self.assertEqual(len(web.UNSAVED), 1)
+        # an AI that reads the text does not keep it
+        for route in ("/api/run/page_fill", "/api/run/draft_rewrite", "/api/run/advise", "/api/advise/revise", "/api/run/ai_help"):
+            pg.evaluate("p => { typedSent(p, { fields: ['Because of the work you do'] }); activePing(false) }", route)
+            self.idle()
+            self.assertEqual(len(web.UNSAVED), 1, route)
+        # what AI: fill this page puts into a field is yours to save too
+        pg.evaluate("PF.x = { cards: [{ id: 'stTask', proposed: 'Cut the bill' }], sel: new Set(['stTask']) }; $('#bA').value = '';"
+                    " $('#bQ').value = ''; pfFill('x'); activePing(false)")
+        self.idle()
+        self.assertEqual(len(web.UNSAVED), 1)
+        pg.evaluate("$('#stTask').value = ''; activePing(false)")
+        self.idle()
+        self.assertEqual(web.UNSAVED, {})
+
     def test_check_shows_the_range_and_changelog_then_update_and_restart(self):
         pg = self.page
         self.assertEqual((pg.input_value("#uMode"), pg.input_value("#uEvery")), ("notify", "24"))  # the defaults

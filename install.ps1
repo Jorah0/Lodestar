@@ -28,7 +28,7 @@ foreach ($launcher in @("jobbot.exe", "lodestar.exe", "lodestarw.exe")) {  # not
   if (Test-Path $path) { try { [IO.File]::Open($path, "Open", "ReadWrite", "None").Close() } catch { throw "$launcher is running (a Lodestar/jobbot window or monitor loop is open). Quit it (Setup > Updates > Quit Lodestar; closing the window only minimizes it) and run the installer again." } }
 }
 & $py -m pip install --quiet --disable-pip-version-check --upgrade pip
-& $py -m pip install --quiet --disable-pip-version-check -e ".[all]"
+& $py -m pip install --quiet --disable-pip-version-check --prefer-binary -e ".[all]"
 
 # 2. data files
 Write-Host "[2/6] initializing ~/.lodestar"

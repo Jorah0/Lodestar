@@ -1410,9 +1410,11 @@ def _keys_table(st: dict, only: list[str] | None = None) -> None:
 
 
 def cmd_ui(a):
-    from . import connections, updater
+    from . import connections, desktop, updater
     from . import pipeline, studio
 
+    if desktop.already_open():  # ends the Lodestar that ran before this one, unless that would lose something
+        return print("Lodestar is already running: it was brought forward (or opens as soon as it is ready)")
     pipeline.AUTO = studio.AUTO = True  # answering a question resumes its step in a thread (never set by web.start_server)
     from .web import serve
 
@@ -1425,8 +1427,10 @@ def cmd_ui(a):
 def cmd_app(a):
     """The personal workbot: monitor loop in a background thread + web UI in the foreground, one process."""
     import threading
-    from . import pipeline, studio
+    from . import desktop, pipeline, studio
 
+    if desktop.already_open():  # ends the Lodestar that ran before this one, unless that would lose something
+        return print("Lodestar is already running: it was brought forward (or opens as soon as it is ready)")
     pipeline.AUTO = studio.AUTO = True  # question answers resume steps; profile edits rebuild the master resume
 
     from .web import serve
@@ -1542,8 +1546,8 @@ def cmd_desktop(a):
 
     from . import desktop
 
-    if desktop.already_open():  # the close button only minimizes: a second click on the shortcut shows that window
-        return print("Lodestar is already running: its window was brought forward (or opens as soon as it is ready)")
+    if desktop.already_open():  # ends the Lodestar that ran before this one, unless that would lose something
+        return print("Lodestar is already running: it was brought forward (or opens as soon as it is ready)")
     from . import deps, updater
 
     updater.startup()  # first: an interrupted update is rolled back before anything is installed or imported
@@ -1562,7 +1566,8 @@ def cmd_desktop(a):
     web.QUIT = desktop.quit  # Setup > Updates > Quit Lodestar (the close button only minimizes: close_to_taskbar)
     port = a.port or desktop.free_port()
     srv = start_server(port)
-    desktop.announce(port)
+    desktop.announce(port, window=True)
+    idle = desktop.watch_idle(desktop.quit)
     connections.start_checks()  # background, once; never blocks or crashes the window
     _phone_start()  # pass 53: only when its pref is on
     if not a.no_loop:
@@ -1572,7 +1577,8 @@ def cmd_desktop(a):
     try:
         desktop.open_window(port, minimized=getattr(a, "minimized", False))
     finally:
-        desktop.retire()  # before the server stops: a start from now on waits for this process instead of opening its page
+        idle.set()
+        desktop.retire()  # before the server stops: a start from now on waits for this process instead of asking it
         srv.shutdown()
         from . import labtrain
 

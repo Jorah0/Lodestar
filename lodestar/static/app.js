@@ -5,7 +5,7 @@ const TOPICS = ['strategy', 'resume', 'gap', 'outreach', 'stories', 'pivot', 'qu
 
 const TOKEN = window.LODESTAR_TOKEN || '', CAPTURE = window.LODESTAR_CAPTURE || '';
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? u : '';
-const api = (p, body) => fetch(p, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-Lodestar-Token': TOKEN }, body: body ? JSON.stringify(body) : undefined }).then(r => r.json());
+const api = (p, body) => fetch(p, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-Lodestar-Token': TOKEN }, body: body ? JSON.stringify(body) : undefined }).then(r => r.json()).then(j => { if (body && !(j && j.error)) typedSent(p, body); return j; });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));  // ' too (single-quoted attributes); a JS string inside onclick still needs data-* attributes
 const opt = (list, sel) => list.map(s => `<option ${s === sel ? 'selected' : ''}>${s}</option>`).join('');
 // stored timestamps are UTC ('YYYY-MM-DD HH:MM:SS', SQLite datetime('now')); show them in this computer's time zone.
@@ -944,6 +944,8 @@ function renderInbox() {
   const edited = {}; $$('#inboxList input[id], #inboxList textarea[id]').forEach(e => { if (e.value !== e.defaultValue) edited[e.id] = e.value; });
   const fe = document.activeElement && document.activeElement.closest('#inboxList') ? document.activeElement : null;
   const focused = fe && { id: fe.id, s: fe.selectionStart, e: fe.selectionEnd, top: fe.scrollTop };  // keep the caret where it was
+  // the browser reports an unfolded email (ontoggle) later than it unfolds it: read what is open now, or a refresh in between folds it
+  $$('#inboxList details.mailfold').forEach(d => INBOX_MAIL_OPEN[d.open ? 'add' : 'delete'](Number(d.dataset.pid)));
   $('#inboxList').innerHTML = S.pending.map(r => {
     const p = r.payload, mail = r.kind === 'send_email';
     return `<div class="item"><div class="hd"><b>#${r.id}</b><span class="pill" title="${esc(r.tool)}">${esc(toolName(r.tool))}</span><span class="pill" title="${esc(r.kind)}">${esc(KIND_NAME[r.kind] || toolName(r.kind))}</span>${r.summary ? `<span class="grow">${esc(r.summary)}</span>` : ''}${p.unverified ? '<span class="pill warn" title="the mail this answers was not authenticated or not tied to the job: check the address before you send; sending it moves no job">unverified sender</span>' : ''}${esc(r.summary)}<span class="muted">${esc(localTs(r.ts, 16))}</span></div>${inboxMailFold(r)}
@@ -1854,7 +1856,7 @@ function renderUpdate() {
   const kind = { git: 'git install', exe: 'standalone build: an update is announced with its download link, never installed', none: 'not a git install: reinstall with install.ps1 to get updates' }[u.kind] || '';
   const last = e => e ? `${esc(String(e.at).slice(0, 16))}: ${esc(e.result)}` : 'never';
   $('#uInfo').innerHTML = `${esc(kind)} · Lodestar ${esc(u.version || S.version)}<br>last check ${last(u.last_check)}${u.last_update ? '<br>last update ' + last(u.last_update) : ''}${u.error ? '<br>' + esc(u.error) : ''}`
-    + (u.quit ? `<div class="row" id="uQuitRow"><button class="b ghost sm" id="uQuit" onclick="desktopQuit(this)">Quit Lodestar</button> <span class="muted">${S.prefs && S.prefs.close_to_taskbar === false ? 'closing the window also stops it' : "the window's close button only minimizes it, so searches and alerts keep running"}</span></div>` : '');
+    + (u.quit ? `<div class="row" id="uQuitRow"><button class="b ghost sm" id="uQuit" onclick="desktopQuit(this)">Quit Lodestar</button> <span class="muted">${!u.restart ? 'this page stops working until you start Lodestar again' : S.prefs && S.prefs.close_to_taskbar === false ? 'closing the window also stops it' : "the window's close button only minimizes it, so searches and alerts keep running" + (S.prefs && S.prefs.idle_close_minutes ? ` until you have not used it for ${Number(S.prefs.idle_close_minutes)} minutes` : '')}</span></div>` : '');
   $('#uLog').innerHTML = (u.log || []).map(e => `<div><span class="pill ${e.kind === 'apply' ? (e.ok ? 'ok' : 'warn') : ''}">${esc(e.kind)}</span> <span class="muted">${esc(String(e.at).slice(0, 16))}</span> ${e.from || e.to ? `<code>${esc(String(e.from).slice(0, 7))}..${esc(String(e.to).slice(0, 7))}</code> ` : ''}${esc(e.result)}</div>`).join('') || '<div class="muted">no checks yet</div>';
   if (u.updating && !$('#uProgress')) {  // another tab or the loop is updating: no Restart until it ends
     if (!$('#uBusy')) $('#uResult').innerHTML = '<div class="muted" id="uBusy">An update is running. Restart comes back when it has finished.</div>';
@@ -2885,7 +2887,7 @@ function questionCard(q, pre) {
       <label class="muted"><input type="checkbox" id="${f}p" ${k === 'private' ? 'checked' : ''}> private (this job only, never in the answer bank)</label>
       <button class="b sm" onclick="answerQ('${pre}',${id},this)">Save answer</button><button class="b ghost sm" onclick="dismissQ(${id},this)">I'll fill it in myself</button></div></div>`;
 }
-function useSugg(pre, id, n) { const s = ((QM[id] || {}).suggestions || [])[n], a = $(`#${pre}q${id}a`); if (s && a) { a.value = s.answer; a.focus(); } }
+function useSugg(pre, id, n) { const s = ((QM[id] || {}).suggestions || [])[n], a = $(`#${pre}q${id}a`); if (s && a) { a.value = s.answer; hold(a); a.focus(); } }
 async function afterQ(r, msg) {
   if (r.error) return toast('error: ' + r.error, 'err');
   const n = (r.resumed || []).length; toast(msg + (n ? `; ${n} waiting step(s) can go on` : ''), 'ok'); await load(); if (cur) openJob(cur.job.id);
@@ -3051,9 +3053,35 @@ document.addEventListener('keydown', e => {
   const at = document.activeElement, first = f[0], last = f[f.length - 1];
   if (!d.contains(at) || (e.shiftKey && at === first) || (!e.shiftKey && at === last)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
 });
+const unsaved = () => $('#pText').value !== PROFILE_LOADED || ($('#drawer').classList.contains('open') && drawerDirty());
 window.addEventListener('beforeunload', e => {  // a reload or closed window must not drop an unsaved profile or document
-  if (($('#pText').value !== PROFILE_LOADED) || ($('#drawer').classList.contains('open') && drawerDirty())) { e.preventDefault(); e.returnValue = ''; }
+  if (unsaved()) { e.preventDefault(); e.returnValue = ''; }
 });
+/* tells the server you are using Lodestar (it closes itself when idle) and whether you typed something it would lose */
+const ACTIVE = { id: Math.random().toString(36).slice(2), at: 0, held: false };
+const TYPED = new Map();  // field id (or the field) -> what you last typed there; gone once the server was sent that text
+const TEXTY = 'textarea, #mvSub, #bQ, #questions input';  // not search boxes and settings: they keep their text forever
+const KEEPS = /^\/api\/(?!run\/|advi|view)|^\/api\/run\/(draft_use|studio_build|profile_import)$/;  // an AI that reads your text does not keep it
+function typedSent(path, body) {
+  if (!TYPED.size || !KEEPS.test(path)) return;
+  const sent = JSON.stringify(body);
+  for (const [k, v] of TYPED) if (sent.includes(JSON.stringify(v.trim()).slice(1, -1))) TYPED.delete(k);
+}
+function hold(t) {  // the profile editor, the drawer, the viewer and the Inbox have their own rule
+  if (t.matches(TEXTY) && !t.closest('#drawer, #viewer, #inboxList, #pText')) TYPED.set(t.id || t, t.value);
+}
+document.addEventListener('input', e => { if (e.isTrusted) hold(e.target); }, true);
+const typedHeld = () => [...TYPED].some(([k, v]) => { const el = typeof k === 'string' ? document.getElementById(k) : k; return v.trim() && el && el.isConnected && el.value === v; });
+const heldText = () => unsaved() || typedHeld() || !!(VW && VW.text !== null) || $('#mvBody')?.value.trim().length > 0
+  || $$('#inboxList input[id], #inboxList textarea[id]').some(e => e.type !== 'checkbox' && e.value !== e.defaultValue);
+function activePing(used) {
+  const held = heldText(), now = Date.now();
+  if (held === ACTIVE.held && (used ? now - ACTIVE.at < 30000 : !held)) return;
+  if (used) ACTIVE.at = now;
+  ACTIVE.held = held; api('/api/active', { id: ACTIVE.id, used, unsaved: held }).catch(() => {});
+}
+['pointerdown', 'keydown', 'wheel', 'input'].forEach(t => document.addEventListener(t, e => { if (e.isTrusted) activePing(true); }, { capture: true, passive: true }));
+setInterval(() => activePing(false), 60000);  // also while hidden: typed text stays protected in a minimized window
 /* ---- resume studio (studio.py): request + requirements -> a version (PDF / DOCX / MD / TXT), preview, history ---- */
 let STU = null, SV = null, SROWS = null, SDIRTY = false;  // GET /api/studio; the version on show; [[section, on]] in order; you changed them
 const LOOK = [['pages', 'pages', ['', '1', '2', '0']], ['template', 'template'], ['font', 'font'], ['size', 'size (pt)', 'num', 9.5, 12, 0.5],
@@ -4115,7 +4143,7 @@ function pfFill(tab, which) {
     const c = a.cards[i], el = document.getElementById(c.id); if (!el || c.filled) continue;
     if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === c.proposed)) continue;
     el.value = c.proposed; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.classList.add('ai-filled'); c.filled = true; a.sel.delete(c.id); n++;
+    hold(el); el.classList.add('ai-filled'); c.filled = true; a.sel.delete(c.id); n++;
   }
   pfSay(tab, `Filled ${n} field(s), outlined. Check them, then use this page's own button to save or run (nothing was saved or sent).`);
 }
@@ -4148,7 +4176,7 @@ const INBOX_MAIL_OPEN = new Set();  // Inbox items whose email is unfolded (kept
 function inboxMailFold(r) {
   if (!r.mail_id) return '';
   const id = Number(r.mail_id), open = INBOX_MAIL_OPEN.has(r.id), v = MAILV[id];
-  return `<details class="mailfold" ${open ? 'open' : ''} ontoggle="inboxMail(this,${Number(r.id)},${id})"><summary>Read the full email</summary>`
+  return `<details class="mailfold" data-pid="${Number(r.id)}" ${open ? 'open' : ''} ontoggle="inboxMail(this,${Number(r.id)},${id})"><summary>Read the full email</summary>`
     + `<div data-mailv="${id}">${open && v ? mailBody(v.m) : '<span class="muted">loading…</span>'}</div></details>`;
 }
 async function inboxMail(det, pid, id) {

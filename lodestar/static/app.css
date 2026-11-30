@@ -383,7 +383,9 @@ details.help > div { color: var(--dim); margin-top: 4px; }
 .atsbox { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; margin: 6px 0; font-size: 12px; }
 .atsbox ul { margin: 4px 0 0 18px; padding: 0; }
 /* pass 53: a tab's AI toolbar and its AI help menu share one row */
-section > .aihead { display: inline-flex; vertical-align: middle; margin-right: 14px; }
+/* never wider than the page: a long "Setting to explain" option sized the whole row (seen with wider fonts at 420px) */
+section > .aihead { display: inline-flex; flex-wrap: wrap; vertical-align: middle; margin-right: 14px; max-width: calc(100% - 14px); }
+section > .aihead > * { min-width: 0; max-width: 100%; } .aimenu .aitopic { min-width: 0; }
 section > .aihead:empty { display: none; }
 details.help > div > p { margin: 4px 0; }
 .todo.done label { text-decoration: line-through; color: var(--dim); }
