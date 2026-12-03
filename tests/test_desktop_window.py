@@ -127,5 +127,46 @@ class Boot(unittest.TestCase):
         self.assertTrue(settings.pref("start_on_boot"))  # unchanged: the pref never says on when the entry is not there
 
 
+class LinuxGtk(unittest.TestCase):
+    """pywebview's GTK window needs PyGObject (`gi`), which comes from the system (apt python3-gi), not pip: a venv cannot
+    see it, so on Linux `gi` alone is imported from the base Python's site folder that has it; sys.path stays as it was
+    (the rest of that folder never stands in for a missing venv package). sys.path and gi are put back."""
+
+    def system_gi(self, platform, gi=None, prefix="/venv"):
+        """(sys.path unchanged, the gi module now loaded or None). gi: a module already loaded, None = not importable."""
+        import importlib.util
+        import site
+
+        if gi is None and importlib.util.find_spec("gi") is not None:
+            self.skipTest("this Python has its own gi")
+        empty, base = tempfile.mkdtemp(prefix="lodestar-site-"), tempfile.mkdtemp(prefix="lodestar-site-")
+        os.mkdir(os.path.join(base, "gi"))
+        Path(base, "gi", "__init__.py").write_text("SYSTEM = True\n", encoding="utf-8")
+        old_gi = sys.modules.pop("gi", None)
+        if gi is not None:
+            sys.modules["gi"] = gi
+        try:
+            with patched(sys, platform=platform, prefix=prefix, base_prefix="/usr", path=list(sys.path)), \
+                    patched(site, getsitepackages=lambda prefixes=None: [empty, base + "-missing", base]):
+                before = list(sys.path)
+                desktop._system_gi()
+                return sys.path == before, sys.modules.get("gi")
+        finally:
+            sys.modules.pop("gi", None)
+            if old_gi is not None:
+                sys.modules["gi"] = old_gi
+
+    def test_a_linux_venv_without_gi_imports_the_system_one_and_nothing_else(self):
+        same, gi = self.system_gi("linux")
+        self.assertTrue(same)  # the system folder is gone again: no other system package fills a gap in the venv
+        self.assertTrue(getattr(gi, "SYSTEM", False))
+
+    def test_windows_a_system_python_and_a_venv_that_has_gi_are_left_alone(self):
+        self.assertEqual(self.system_gi("win32"), (True, None))
+        self.assertEqual(self.system_gi("linux", prefix="/usr"), (True, None))  # not a venv: it sees its own packages
+        own = types.ModuleType("gi")
+        self.assertEqual(self.system_gi("linux", gi=own), (True, own))
+
+
 if __name__ == "__main__":
     unittest.main()

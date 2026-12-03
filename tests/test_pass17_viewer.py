@@ -395,7 +395,8 @@ class Desktop(unittest.TestCase):
         old = sys.modules.get("webview")
         sys.modules["webview"] = fake
         try:
-            desktop.open_window(9999)
+            with patched(desktop, _system_gi=lambda: None):  # a Linux venv would leave the system's site folders on sys.path
+                desktop.open_window(9999)
         finally:
             sys.modules.pop("webview")
             if old is not None:

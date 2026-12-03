@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lodestar installer (macOS / Linux):  ./install.sh [--schedule] [--every 30]
-# 1) .venv with Lodestar  2) ~/.lodestar data files  3) .env from .env.example  4) a desktop launcher (Linux) or
+# 1) .venv with Lodestar  2) ~/.lodestar data files  3) .env from .env.example  4) a desktop launcher (Linux: lodestar desktop) or
 # an alias hint (macOS)  5) --schedule: a cron line that runs `lodestar run --once` every N minutes.
 set -e
 cd "$(dirname "$0")"
@@ -19,10 +19,10 @@ if [ "$(uname)" = "Linux" ] && [ -d "$HOME/.local/share/applications" ]; then
 [Desktop Entry]
 Type=Application
 Name=Lodestar
-Comment=Job-search workbot: monitor loop + web UI
-Exec=$JB app
+Comment=Job-search workbot: monitor loop + desktop window
+Exec=$JB desktop
 Icon=$(pwd)/assets/lodestar.png
-Terminal=true
+Terminal=false
 Categories=Office;
 DESK
 else
@@ -33,4 +33,4 @@ if [ "$SCHEDULE" = 1 ]; then
 else
   echo "[5/5] background task skipped (re-run with --schedule)"
 fi
-echo "Installed. Next: edit ${LODESTAR_HOME:-~/.lodestar}/profile.md, then: $JB vault set ANTHROPIC_API_KEY ; $JB app"
+echo "Installed. Next: edit ${LODESTAR_HOME:-~/.lodestar}/profile.md, then: $JB vault set ANTHROPIC_API_KEY ; $JB desktop"

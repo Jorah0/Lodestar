@@ -24,6 +24,20 @@ keeps monitoring even when the app is closed; `-NoShortcuts` skips the shortcuts
 macOS / Linux: `./install.sh [--schedule] [--every 30]` (desktop launcher on Linux, cron line with `--schedule`).
 Quick run without installing shortcuts: `start.bat` (or `./start.sh`). Developer install: `pip install -e .`.
 
+### Linux
+
+Tested on Ubuntu 24.04 (x86-64). The desktop window is pywebview's GTK backend over the system's PyGObject and
+WebKitGTK, which come from apt, not pip; Lodestar's venv finds them by itself:
+
+```
+sudo apt install python3-venv git python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+```
+
+Then `./install.sh` (launcher: `lodestar desktop`). Without those packages `lodestar desktop` opens the browser instead.
+Headless (no window; a page another program carries, as Denwright does): `lodestar ui --port 8765 --no-open`.
+`scripts/linux-check.sh` proves install, the window, the headless page and verify; it needs `node` (24), `curl`,
+`xdotool`, and `xvfb xauth` where there is no desktop session.
+
 Docs: [docs/CONNECT.md](docs/CONNECT.md) (link keys and email) · [docs/FEATURES.md](docs/FEATURES.md) (full inventory) · [docs/SETUP.md](docs/SETUP.md) · [docs/AUTOMATION.md](docs/AUTOMATION.md) (tool switches + approvals inbox) · [docs/COMMANDS.md](docs/COMMANDS.md) · [docs/CAPTURE.md](docs/CAPTURE.md) · [docs/RUNDOWN.md](docs/RUNDOWN.md)
 
 Everything lives in `~/.lodestar/` (override with `LODESTAR_HOME`).

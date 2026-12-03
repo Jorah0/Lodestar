@@ -688,7 +688,8 @@ class Surfaces(Base):
 
             def poll(self):
                 return None
-        with patched(apply_agent.subprocess, Popen=P), patched(apply_agent, _LOGIN=None):
+        with patched(apply_agent.subprocess, Popen=P), patched(apply_agent, _LOGIN=None), \
+                patched(resume, _browser=lambda: "chrome"):  # nothing starts: Popen is fake (a Linux box may have no Edge or Chrome)
             live = db.add_run(self.job(company="Live Co"), "stop")
             db.update_run(live, state="running", heartbeat=db._now())
             with self.assertRaises(SystemExit):

@@ -1,5 +1,12 @@
 # Changelog (development passes, newest first)
 
+## Linux desktop (2026-12-03)
+
+- On Linux (tested on Ubuntu 24.04) `lodestar desktop` opens a real window: with the system's `python3-gi`,
+  `gir1.2-gtk-3.0` and `gir1.2-webkit2-4.1` installed, Lodestar's venv finds GTK by itself (README > Linux).
+- `./install.sh` and `./start.sh` run as written (they lost their exec bit on Windows); the Linux launcher opens
+  `lodestar desktop`. `scripts/linux-check.sh` proves install, the window, the headless page and verify.
+
 ## One Lodestar at a time (2026-11-29)
 
 - Opening Lodestar (`desktop`, `app`, `ui`) closes the one that was already running for the same data folder, by force if

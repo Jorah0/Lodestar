@@ -450,9 +450,37 @@ def free_port(start: int = 8765, tries: int = 50) -> int:
     raise SystemExit("no free port between 8765 and 8815")
 
 
+def _system_gi() -> None:
+    """Linux: pywebview's GTK window needs PyGObject (`gi`, apt python3-gi with gir1.2-webkit2-4.1), which a venv cannot
+    see. `gi` alone is imported from the base Python's site folder that has it, then that folder leaves sys.path again,
+    so no other system package stands in for one the venv lacks. A venv built on another Python version than the
+    system's still cannot load it: the browser fallback, as before."""
+    import importlib
+    import sys
+
+    if not sys.platform.startswith("linux") or sys.prefix == sys.base_prefix:
+        return
+    try:
+        importlib.import_module("gi")
+        return
+    except ImportError:
+        import site
+    for p in site.getsitepackages([sys.base_prefix]):
+        if os.path.isdir(os.path.join(p, "gi")):
+            sys.path.append(p)
+            try:
+                importlib.import_module("gi")  # gi.repository and its overrides load through gi.__path__ from here on
+            except ImportError:
+                pass
+            finally:
+                sys.path.remove(p)
+            return
+
+
 def open_window(port: int, title: str = "Lodestar", minimized: bool = False) -> None:
     """Blocks until the window is closed. Falls back to the browser when pywebview or WebView2 is unavailable."""
     url = f"http://127.0.0.1:{port}/"
+    _system_gi()
     try:
         import webview
     except ImportError:

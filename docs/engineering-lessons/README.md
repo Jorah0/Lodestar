@@ -56,3 +56,4 @@ Approved by: <name, when adopted>
 | [0013](0013-fakes-come-from-the-real-producer.md) | A fake with a shape no producer emits proves nothing; a page change needs the full verify | test (`test_run_review`) + rule (CLAUDE.md) | proposed |
 | [0014](0014-a-local-pass-is-not-a-ci-pass.md) | A local pass is not a CI pass: read the CI run of the commit, and let every matrix job report | test (`test_run_review`) + CI | proposed |
 | [0015](0015-what-is-known-about-a-process-ends-with-it.md) | What is known about a process ends with that process: test a third one, a clock that jumped, an answer from somebody else | test (`test_one_instance`) | proposed |
+| [0016](0016-a-linux-path-is-proven-on-linux.md) | A Linux path is proven on Linux, from a clone (exec bit, the system's PyGObject, no host browser in tests) | test (`test_desktop_window.LinuxGtk`) + `scripts/linux-check.sh` | proposed |
