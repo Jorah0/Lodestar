@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import threading
 import traceback
 import uuid
@@ -112,11 +113,19 @@ CLAIM = {"research": "research", "tailor": "tailor", "bullets": "tailor", "bulle
          "cover": "letter", "prep": "prep", "thanks": "thanks"}  # drawer buttons doing a pipeline step's work by hand
 
 
+def _job_id(p: dict) -> int:
+    """The request's job id as a number, or a refusal that says so (never "invalid literal for int()")."""
+    try:
+        return int(p["id"])
+    except (TypeError, ValueError):
+        raise ValueError(f"id must be a job number, not {str(p['id'])[:30]!r}") from None
+
+
 def _act(action: str, p: dict):
     """A background action. A drawer button doing a pipeline step's work takes that step's claim, so it never runs while
     Autopilot runs the same step (double AI spend, two writers of resume.md), and its result is adopted on exit."""
     if action in CLAIM and p.get("id"):
-        with pipeline.claimed(int(p["id"]), CLAIM[action]):
+        with pipeline.claimed(_job_id(p), CLAIM[action]):
             return _do(action, p)
     return _do(action, p)
 
@@ -258,7 +267,7 @@ def _check_pipeline(action: str, p: dict) -> None:
         if p.get(k) and p[k] not in pipeline.REGISTRY:
             raise ValueError(f"unknown step {str(p[k])[:30]!r}")
     if action == "pipeline_run":
-        db.get_job(int(p["id"]))
+        db.get_job(_job_id(p))
     elif not isinstance(p.get("ids"), list) or not 0 < len(p["ids"]) <= 25:
         raise ValueError("pick 1 to 25 jobs")
     else:
@@ -268,7 +277,7 @@ def _check_pipeline(action: str, p: dict) -> None:
 def _do(action: str, p: dict):
     from . import email_monitor, interview, resume, web_monitor
 
-    job = db.get_job(int(p["id"])) if p.get("id") else None
+    job = db.get_job(_job_id(p)) if p.get("id") else None
     prov, council = p.get("provider") or None, bool(p.get("council"))
     match action:
         case "tailor":  # base: a saved resume id from the profile bank to start from instead of the master
@@ -333,7 +342,7 @@ def _do(action: str, p: dict):
 
             if "text" in p and not str(p["text"] or "").strip():
                 raise SystemExit("nothing to check: the text is empty")
-            return lint(p.get("text") or resume.profile_text())
+            return lint(str(p.get("text") or "") or resume.profile_text())
         case "audit":  # {id}: the job's generated resume.docx; no id: the newest .docx/.pdf saved in the profile bank
             from . import profile
             from .lint import audit
@@ -355,7 +364,7 @@ def _do(action: str, p: dict):
         case "review":
             if "text" in p and not str(p["text"] or "").strip():  # an empty editor must not silently review profile.md
                 raise SystemExit("nothing to review: the text is empty")
-            return {"text": resume.review(p.get("text") or resume.profile_text(), prov)}
+            return {"text": resume.review(str(p.get("text") or "") or resume.profile_text(), prov)}
         case "reply":
             return email_monitor.draft_reply(job, p.get("intent", "polite follow-up"), prov)
         case "email_check":
@@ -774,8 +783,12 @@ def start_task(action: str, params: dict) -> str:
             TASKS[tid] = {"status": "done", "action": action, "result": _act(action, params)}
         except BaseException as e:  # SystemExit from helpers carries the user-facing message
             log.get("tasks").exception("%s failed", action)
-            msg = (f"this action needs {e.args[0]!r}, which was not sent" if type(e) is KeyError and e.args
-                   else str(e) or traceback.format_exc()[-400:])
+            if type(e) is KeyError and e.args:
+                msg = f"this action needs {e.args[0]!r}, which was not sent"
+            elif type(e) is TypeError and str(e) == "'NoneType' object is not subscriptable" and "id" not in params:  # a job action without its job
+                msg = "this action needs 'id', which was not sent"
+            else:
+                msg = str(e) or traceback.format_exc()[-400:]
             TASKS[tid] = {"status": "error", "action": action, "error": msg}
         finally:
             db.release()  # a failed write must not keep the database locked after the task thread is gone
@@ -1100,6 +1113,11 @@ def age_unsaved() -> None:
 
 class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"  # on Windows it lets a second server share the port, and take its requests
+
+    def handle_error(self, request, client_address):
+        """A client that hung up mid-request (a closed tab, a page reload) is not an error: no traceback in console.log."""
+        if not isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            super().handle_error(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1884,7 +1902,7 @@ class Handler(BaseHTTPRequestHandler):
                     from .resume import app_dir
 
                     sub = {"attach": "attach", "mail": "mail", "": ""}[str(p.get("sub") or "")]
-                    target = app_dir(db.get_job(int(p["id"]))) / sub
+                    target = app_dir(db.get_job(_job_id(p))) / sub
                 else:
                     target = {"data": HOME, "exports": HOME / "exports", "backups": HOME / "backups",
                               "applications": HOME / "applications", "log": HOME / "lodestar.log",
@@ -2134,7 +2152,7 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[3] == "mock":
                     _check_mock(p)
                 if parts[3] in ("qset", "readiness_explain", "job_ai", "intel", "intel_ai", "boost_ai"):
-                    db.get_job(int(p.get("id")))
+                    db.get_job(_job_id(p))
                 if parts[3] in ("intel_ai", "boost_ai") and not ai.available():  # said now, not as a failed task
                     raise SystemExit(f"This needs an AI provider. {ai.NO_PROVIDER}")
                 self._json({"task": start_task(parts[3], p)})

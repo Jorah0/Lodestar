@@ -2119,6 +2119,63 @@ def cmd_insights(a):
                                 "none set (lodestar tools set weekly_goals contacts=5; tailored_applications=N, mock_sessions=N, applications=N)"))
 
 
+def cmd_pipeline_report(a):
+    from . import pipeline_analytics
+
+    d = pipeline_analytics.pipeline_report(a.days)
+    if a.json:
+        return _p(d)
+
+    # Overview
+    ov = d["overview"]
+    print(f"Pipeline overview ({a.days}-day window)")
+    print(f"  Applied: {ov['applied_total']} | Response rate: {ov['response_rate']:.0%} | Interview rate: {ov['interview_rate']:.0%}")
+    counts = ov.get("counts", {})
+    if counts:
+        print(f"  Status counts: {', '.join(f'{k}={v}' for k, v in counts.items())}")
+
+    # Stage-by-stage
+    print("\nStage conversion:")
+    for stage, m in d["stages"].items():
+        conv = f"{m['conversion']:.0%}" if m["conversion"] is not None else "n/a"
+        days = f" ({m['median_days']}d)" if m["median_days"] is not None else ""
+        rej = f" | rejected {m['rejected']}" if m["rejected"] else ""
+        print(f"  {stage}: {m['reached']} reached -> {m['advanced']} advanced ({conv} conversion){days}{rej}")
+
+    # Apply agent stats
+    runs = d["apply_runs"]
+    if runs["total_runs"] > 0:
+        print(f"\nApply agent ({runs['total_runs']} runs):")
+        print(f"  confirmed {runs['confirmed']} | failed {runs['failed']} | stopped {runs['stopped']} | unknown {runs['unknown']}")
+        if runs["success_rate"] is not None:
+            print(f"  success rate: {runs['success_rate']:.0%}")
+        if runs["failure_by_reason"]:
+            print(f"  failures by reason: {', '.join(f'{k}={v}' for k, v in sorted(runs['failure_by_reason'].items(), key=lambda x: -x[1]))}")
+        if runs["by_ats"]:
+            ats_parts = [f'{k}={v.get("success_rate", "?")}' for k, v in runs['by_ats'].items()]
+            print("  by ATS: " + ", ".join(ats_parts))
+    # Bottlenecks
+    if d["bottlenecks"]:
+        print("\nBottlenecks detected:")
+        for b in d["bottlenecks"]:
+            sev = b["severity"].upper()
+            print(f"  [{sev}] {b['detail']}")
+    else:
+        print("\nNo bottlenecks detected (all stages within thresholds)")
+
+    # Recommendations
+    if d["recommendations"]:
+        print("\nRecommendations:")
+        for i, r in enumerate(d["recommendations"], 1):
+            print(f"  {i}. [{r['priority']}] {r['title']} ({r['effort']} effort)")
+            print(f"     {r['detail'][:120]}")
+
+    # Compliance
+    comp = d["compliance"]
+    if comp["eligibility_eeo_pending"] > 0:
+        print(f"\nCompliance: {comp['eligibility_eeo_pending']} eligibility/EEO questions pending your answer")
+
+
 def _offer_table(d: dict) -> str:
     rows = d["offers"]
     if not rows:
@@ -2663,6 +2720,9 @@ def build() -> argparse.ArgumentParser:
     sub.add_parser("variants", help="which tailored-resume variant gets responses").set_defaults(f=cmd_variants)
     s = sub.add_parser("insights", help="weekly activity, response rate by source and match score, funnel, variants, weekly goals")
     s.add_argument("--weeks", type=int, default=12); s.add_argument("--json", action="store_true"); s.set_defaults(f=cmd_insights)
+    s = sub.add_parser("pipeline-report", help="pipeline analytics: conversion rates, bottlenecks, apply agent stats, recommendations")
+    s.add_argument("--days", type=int, default=30, help="lookback window in days (default 30)"); s.add_argument("--json", action="store_true")
+    s.set_defaults(f=cmd_pipeline_report)
     s = sub.add_parser("offers", help="live offers side by side (default: compare); set structured fields; draft a counter-offer")
     v = s.add_subparsers(dest="op")
     v.add_parser("compare", help="year-1 / 4-year totals, best per row, market range, gap to your private salary floor")

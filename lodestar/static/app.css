@@ -1,5 +1,5 @@
 :root {
-  --bg: #0f1115; --panel: #171a21; --panel-2: #1c2029; --line: #262b36; --fg: #e6e8ee; --dim: #8a93a6;
+  --bg: #0f1115; --panel: #171a21; --panel-2: #1c2029; --line: #262b36; --fg: #e6e8ee; --dim: #8a93a6; --acc-solid: #2c6bd9;
   --acc: #5b9cff; --acc-2: #9cc4ff; --ok: #3ccf7a; --warn: #f2b84b; --bad: #ff6b6b;
   --s-saved: #8a93a6; --s-applied: #5b9cff; --s-screening: #9cc4ff; --s-interview: #f2b84b; --s-offer: #3ccf7a; --s-accepted: #1fa35c; --s-rejected: #ff6b6b; --s-withdrawn: #555b68;
   --r: 10px; --shadow: 0 8px 30px rgba(0,0,0,.35);
@@ -8,15 +8,15 @@
    colours stay AA on white and every status is also written as text, never colour alone. */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #f5f6f8; --panel: #ffffff; --panel-2: #eef0f4; --line: #dde1e8; --fg: #1b1f27; --dim: #586174;
-    --acc: #2c6bd9; --acc-2: #1d55b4; --ok: #1d7f46; --warn: #8a5f00; --bad: #c23434;
+    --bg: #f5f6f8; --panel: #ffffff; --panel-2: #eef0f4; --line: #dde1e8; --fg: #1b1f27; --dim: #586174; --acc-solid: #2c6bd9;
+    --acc: #2c6bd9; --acc-2: #1d55b4; --ok: #17703d; --warn: #8a5f00; --bad: #c23434;
     --s-saved: #586174; --s-applied: #2c6bd9; --s-screening: #1d55b4; --s-interview: #8a5f00; --s-offer: #1d7f46; --s-accepted: #146b3a; --s-rejected: #c23434; --s-withdrawn: #7b8394;
     color-scheme: light;
   }
 }
 :root[data-theme="light"] {
-  --bg: #f5f6f8; --panel: #ffffff; --panel-2: #eef0f4; --line: #dde1e8; --fg: #1b1f27; --dim: #586174;
-  --acc: #2c6bd9; --acc-2: #1d55b4; --ok: #1d7f46; --warn: #8a5f00; --bad: #c23434;
+  --bg: #f5f6f8; --panel: #ffffff; --panel-2: #eef0f4; --line: #dde1e8; --fg: #1b1f27; --dim: #586174; --acc-solid: #2c6bd9;
+  --acc: #2c6bd9; --acc-2: #1d55b4; --ok: #17703d; --warn: #8a5f00; --bad: #c23434;
   --s-saved: #586174; --s-applied: #2c6bd9; --s-screening: #1d55b4; --s-interview: #8a5f00; --s-offer: #1d7f46; --s-accepted: #146b3a; --s-rejected: #c23434; --s-withdrawn: #7b8394;
   color-scheme: light;
 }
@@ -41,7 +41,7 @@ nav button.on { color: var(--fg); background: var(--line); }
 nav button .ico { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: .9; }
 nav .nav-group { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
 nav .nav-h { color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; padding: 6px 12px 2px; }
-nav .badge { margin-left: auto; background: var(--acc); color: #fff; border-radius: 10px; padding: 0 7px; font-size: 11px; min-width: 20px; text-align: center; }
+nav .badge { margin-left: auto; background: var(--acc-solid); color: #fff; border-radius: 10px; padding: 0 7px; font-size: 11px; min-width: 20px; text-align: center; }
 nav .badge.zero { display: none; }
 nav .sep { flex: 1; }
 nav .foot { color: var(--dim); font-size: 11px; padding: 8px 12px; }
@@ -59,7 +59,7 @@ input, select, textarea { background: var(--bg); color: var(--fg); border: 1px s
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--acc); }
 input.grow { flex: 1; }
 textarea { width: 100%; min-height: 200px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
-.b { background: var(--acc); color: #fff; border: 0; border-radius: 8px; padding: 7px 13px; cursor: pointer; font: inherit; white-space: nowrap; }
+.b { background: var(--acc-solid); color: #fff; border: 0; border-radius: 8px; padding: 7px 13px; cursor: pointer; font: inherit; white-space: nowrap; }
 .b:hover { filter: brightness(1.1); }
 .b.ghost { background: var(--panel-2); color: var(--fg); border: 1px solid var(--line); }
 .b.danger { background: transparent; color: var(--bad); border: 1px solid var(--line); }
@@ -148,7 +148,7 @@ label.fld { display: flex; flex-direction: column; gap: 2px; color: var(--dim); 
 /* ---- chat ---- */
 .chat { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow: auto; padding: 4px; }
 .msg { padding: 9px 12px; border-radius: 10px; max-width: 78%; white-space: pre-wrap; }
-.me { background: var(--acc); color: #fff; align-self: flex-end; } .ai { background: var(--panel-2); align-self: flex-start; }
+.me { background: var(--acc-solid); color: #fff; align-self: flex-end; } .ai { background: var(--panel-2); align-self: flex-start; }
 
 /* ---- toast ---- */
 #toast { position: fixed; bottom: 18px; right: 18px; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--acc); padding: 10px 14px; border-radius: 8px; display: none; max-width: 440px; box-shadow: var(--shadow); z-index: 30; white-space: pre-wrap; }
