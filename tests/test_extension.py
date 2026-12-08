@@ -327,14 +327,149 @@ class Capture(Base):
         made.append(bm["id"])
         self.assertEqual((bm["company"], bm["title"]), ("Mark Co", "BI Dev"))
 
-    def test_linkedin_is_never_captured_or_filled(self):
+    def test_keywords_for_a_tracked_job_or_an_untracked_page(self):  # pass 53
         cred = self.pair()
-        for path in ("/api/ext/capture", "/api/ext/autofill"):
-            for u in ("https://www.linkedin.com/jobs/view/1", "https://linkedin.com/x", "https://de.LinkedIn.com./y"):
-                st, out, _ = self.ext(cred, path, {"title": "Role - Co", "url": u})
-                self.assertEqual((st, out["error"]), (400, extension.LINKEDIN), (path, u))
-        self.assertFalse(extension.linkedin("https://notlinkedin.com/x"))
-        self.assertFalse(extension.linkedin("https://linkedin.com.evil.example/x"))
+        from lodestar import resume
+
+        old = resume.candidate_text
+        resume.candidate_text = lambda *a, **k: "Data Analyst. SQL and Python reporting."  # the shared home's profile may be the template
+        self.addCleanup(setattr, resume, "candidate_text", old)
+        jd = "We need SQL, Python and Tableau for reporting. Strong communication and stakeholder skills. " * 3
+        st, out, _ = self.ext(cred, "/api/ext/keywords", {"url": "https://jobs.example.org/untracked-kw", "title": "Data Analyst",
+                                                          "posting": {"title": "Data Analyst", "description": jd}})
+        self.assertEqual(st, 200, out)
+        self.assertIsNone(out["job_id"])
+        self.assertEqual(out["target"], 75)
+        self.assertTrue(set(map(str.lower, out["missing"] + out["matched"])) >= {"sql", "python", "tableau"})
+        self.assertEqual(self.ext(cred, "/api/ext/keywords", {"url": "https://jobs.example.org/x", "desc": "too short"})[0], 400)
+        jid = db.add_job("Quince Labs", "Data Analyst", "https://jobs.example.org/tracked-kw", jd, "test")
+        self.addCleanup(db.delete_job, jid)
+        self.assertEqual(self.ext(cred, "/api/ext/keywords", {"url": "https://jobs.example.org/tracked-kw"})[1]["job_id"], jid)
+
+    def test_i_applied_moves_a_saved_job_or_captures_it_first(self):  # pass 53
+        cred, made = self.pair(), []
+        self.addCleanup(lambda: [db.delete_job(j) for j in made])
+        jid = db.add_job("Thistle Ware", "Buyer", "https://jobs.thistle.example/buyer-9", "Buy things.", "test")
+        made.append(jid)
+        st, out, _ = self.ext(cred, "/api/ext/applied", {"title": "Buyer", "url": "https://jobs.thistle.example/buyer-9"})
+        self.assertEqual((st, out["id"], out["moved"], out["captured"]), (200, jid, True, False), out)
+        ev = db.con().execute("SELECT actor_type, evidence FROM stage_events WHERE job_id=? ORDER BY id DESC", (jid,)).fetchone()
+        self.assertEqual(ev[0], "user")
+        self.assertIn("extension", ev[1])
+        self.assertFalse(self.ext(cred, "/api/ext/applied", {"url": "https://jobs.thistle.example/buyer-9"})[1]["moved"])
+        st, out, _ = self.ext(cred, "/api/ext/applied", {"title": "Planner - Thistle Ware", "url": "https://jobs.thistle.example/planner-2"})
+        made.append(out["id"])
+        self.assertEqual((out["captured"], out["moved"], db.get_job(out["id"])["status"]), (True, True, "applied"))
+        self.assertEqual(self.ext(cred, "/api/ext/applied", {"url": "javascript:alert(1)"})[0], 400)
+
+    def test_linkedin_saves_and_fills_on_your_click_and_a_full_site_waits(self):  # pass 36: you browse, the cap paces
+        from lodestar import pacing
+
+        cred, made = self.pair(), []
+        self.addCleanup(lambda: [db.delete_job(j) for j in made])
+        self.addCleanup(lambda: (db.con().execute("DELETE FROM meta WHERE key=?", (pacing.KEY,)), db.con().commit()))
+        url = "https://www.linkedin.com/jobs/view/4242"
+        st, out, _ = self.ext(cred, "/api/ext/capture", {"title": "Data Engineer | Pace Co | LinkedIn", "url": url})
+        self.assertEqual(st, 200, out)
+        made.append(out["id"])
+        st, out, _ = self.ext(cred, "/api/ext/autofill", {"url": url, "questions": []})
+        self.assertNotEqual(st, 429, out)  # LinkedIn is no longer refused (any answer here is about the profile)
+        pacing.set_cap("LinkedIn", 0, 5)  # at today's cap: the fill waits, the save still works
+        st, out, _ = self.ext(cred, "/api/ext/autofill", {"url": url, "questions": []})
+        self.assertEqual(st, 429)
+        self.assertIn("LinkedIn: 0 of 0 today", out["error"])
+        self.assertNotEqual(self.ext(cred, "/api/ext/autofill", {"url": "https://boards.example.org/apply", "questions": []})[0], 429)
+        self.assertEqual(self.ext(cred, "/api/ext/capture", {"title": "x", "url": url})[0], 200)
+
+
+class BoardScan(Base):
+    """Background board scan (extscan.py): off by default, paced per board, only that board's links stored, a sign-in
+    wall or CAPTCHA rests the board a day with one notice."""
+
+    def setUp(self):
+        super().setUp()
+        from lodestar import extscan, util
+
+        old = {k: settings.pref(k) for k in ("ext_scan", "ext_scan_hours")}
+        self.addCleanup(lambda: [settings.set_pref(k, v) for k, v in old.items()])
+        clear = lambda: (db.con().execute("DELETE FROM meta WHERE key LIKE 'extscan:%'"),  # noqa: E731
+                         db.con().execute("DELETE FROM watches WHERE url LIKE 'search:scan %'"),
+                         db.con().execute("DELETE FROM postings WHERE sources LIKE '%(extension)%'"), db.con().commit())
+        clear()
+        self.addCleanup(clear)
+        self.notes = []
+        real = util.notify
+        util.notify = self.notes.append
+        self.addCleanup(setattr, util, "notify", real)
+        self.x = extscan
+
+    def test_off_by_default_hands_out_nothing(self):
+        self.assertIs(settings.PREFS["ext_scan"], False)  # the shipped default
+        settings.set_pref("ext_scan", False)
+        db.add_watch("search:scan data engineer", "", {"location": "Portland, OR"})
+        st, out, _ = self.ext(self.pair(), "/api/ext/scan", {})
+        self.assertEqual((st, out["urls"]), (200, []))
+        self.assertIn("off", out["note"])
+        st, out, _ = self.ext(self.pair(), "/api/ext/listings", {"site": "Indeed", "url": "https://www.indeed.com/jobs?q=x",
+                                                                 "rows": []})
+        self.assertEqual(st, 409)  # switched off mid-run: the worker stops, nothing more is stored
+
+    def test_the_workers_calls_never_count_as_you_using_lodestar(self):  # desktop.watch_idle reads web.USED
+        settings.set_pref("ext_scan", True)
+        cred, before = self.pair(), web.USED[0]
+        for path, body in (("/api/ext/ping", {}), ("/api/ext/scan", {}),
+                           ("/api/ext/listings", {"site": "Indeed", "url": "https://www.indeed.com/jobs?q=x", "rows": []})):
+            self.assertEqual(self.ext(cred, path, body)[0], 200, path)
+        self.assertEqual(web.USED[0], before)
+
+    def test_due_builds_each_boards_search_once_per_window(self):
+        settings.set_pref("ext_scan", True)
+        # a long interval by default (a day per site) and never under 12 hours: boards flag frequent readers
+        self.assertEqual((settings.PREFS["ext_scan_hours"], settings.RANGES["ext_scan_hours"]), (24, (12, 168)))
+        with self.assertRaises(SystemExit):
+            settings.set_pref("ext_scan_hours", 6)
+        settings.set_pref("ext_scan_hours", 24)
+        self.assertEqual(self.x.due()["urls"], [])  # no saved search: nothing to read
+        db.add_watch("search:scan data engineer", "", {"location": "Portland, OR"})
+        got = self.x.due(now=1_000_000)["urls"]
+        self.assertEqual([u["site"] for u in got], list(self.x.SITES))
+        self.assertIn({"site": "Indeed", "url": "https://www.indeed.com/jobs?q=scan+data+engineer&l=Portland%2C+OR"}, got)
+        self.assertEqual(self.x.due(now=1_000_000 + 23 * 3600)["urls"], [])  # inside the window: none again
+        self.assertEqual(len(self.x.due(now=1_000_000 + 24 * 3600)["urls"]), 5)
+
+    def test_listings_keep_only_that_boards_links_and_land_in_all_jobs(self):
+        settings.set_pref("ext_scan", True)
+        cred = self.pair()
+        page = "https://www.indeed.com/jobs?q=scan"
+        rows = [{"title": "Fictional Scan Engineer", "company": "Scan Co", "location": "Remote",
+                 "url": "https://www.indeed.com/viewjob?jk=0a1b2c3d4e5f"},
+                {"title": "Elsewhere", "company": "X", "url": "https://evil.example/viewjob?jk=1"},  # another site
+                {"title": "Lookalike", "company": "X", "url": "https://indeed.evil.xyz/viewjob?jk=4"},  # not indeed.com
+                {"title": "Plain http", "company": "X", "url": "http://www.indeed.com/viewjob?jk=2"},
+                {"title": "", "company": "X", "url": "https://www.indeed.com/viewjob?jk=3"}]
+        st, out, _ = self.ext(cred, "/api/ext/listings", {"site": "Indeed", "url": page, "rows": rows})
+        self.assertEqual((st, out["stored"]), (200, 1), out)
+        got = db.con().execute("SELECT title, company, sources FROM postings WHERE sources LIKE '%(extension)%'").fetchall()
+        self.assertEqual([(r[0], r[1]) for r in got], [("Fictional Scan Engineer", "Scan Co")])
+        self.assertIn("Indeed (extension)", got[0][2])
+        st, out, _ = self.ext(cred, "/api/ext/listings", {"site": "Indeed", "url": "https://evil.example/", "rows": rows})
+        self.assertEqual(st, 400)  # the page itself must be on the board it names
+        self.assertEqual(self.call("POST", "/api/ext/listings", {"site": "Indeed", "url": page, "rows": rows},
+                                   {"Origin": EXT})[0], 401)  # unsigned
+
+    def test_a_sign_in_wall_rests_the_board_a_day_with_one_notice(self):
+        settings.set_pref("ext_scan", True)
+        db.add_watch("search:scan analyst", "", {})
+        url = "https://www.linkedin.com/jobs/search/?keywords=scan"
+        out = self.x.ingest({"site": "LinkedIn", "url": url, "blocked": "login",
+                             "rows": [{"title": "t", "url": "https://www.linkedin.com/jobs/view/1/"}]}, now=2_000_000)
+        self.assertEqual(out, {"stored": 0, "rested": True})
+        self.x.ingest({"site": "LinkedIn", "url": url, "blocked": "check"}, now=2_000_100)
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("LinkedIn showed a sign-in page", self.notes[0])
+        sites = lambda t: {u["site"] for u in self.x.due(now=t)["urls"]}  # noqa: E731
+        self.assertNotIn("LinkedIn", sites(2_000_200))
+        self.assertIn("LinkedIn", sites(2_000_100 + self.x.BACKOFF + 1))
 
 
 class Autofill(Base):

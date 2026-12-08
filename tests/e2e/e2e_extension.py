@@ -33,6 +33,16 @@ def ext_id(path) -> str:
     return "".join(chr(ord("a") + int(c, 16)) for c in hashlib.sha256(raw).hexdigest()[:32])
 
 
+# a fictional Indeed results page: two cards (one linked twice), a tracker link with no job id, an off-site link
+BOARD = """<!doctype html><html><head><title>Fictional jobs</title></head><body><ul>
+<li class="job_seen_beacon"><a class="jcs-JobTitle" data-jk="0a1b2c3d4e5f6a7b" href="/rc/clk?jk=0a1b2c3d4e5f6a7b&amp;from=serp">
+<span>Fictional Pipeline Engineer</span></a><span data-testid="company-name">Harborview Robotics</span>
+<div data-testid="text-location">Remote</div><a href="/viewjob?jk=0a1b2c3d4e5f6a7b">again</a></li>
+<li class="job_seen_beacon"><a data-jk="1a2b3c4d5e6f7a8b" href="/rc/clk?jk=1a2b3c4d5e6f7a8b"><span>Fictional Platform Analyst</span></a>
+<span data-testid="company-name">Example Mills</span><div data-testid="text-location">Springfield, IL</div></li>
+<li><a href="/pagead/clk?ad=1">Sponsored</a></li></ul></body></html>"""
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -57,7 +67,10 @@ class Extension(E2ETestCase):
                 tempfile.mkdtemp(prefix="ext-profile-", dir=harness._BASE), channel=kind,  # 'chromium': new headless
                 # (Playwright's default headless shell cannot load extensions)
                 headless=os.environ.get("LODESTAR_E2E_HEADED") != "1",
-                args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
+                # no name resolves but 127.0.0.1: a board page the background scan opens is served by ctx.route or fails,
+                # never fetched from the real site
+                args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}",
+                      "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"])
         except PWError as e:
             if os.environ.get("CI"):
                 raise
@@ -171,18 +184,45 @@ class Extension(E2ETestCase):
             extension.pair(type(self).code.split("-", 1)[1], self.ext, "again")
         self.assertIn("This tab: 127.0.0.1", popup.text_content("#host"))
         said = self.press(popup, "#capture")
-        self.assertRegex(said, r"^Tracked #\d+: Harborview Robotics - Platform Data Engineer$")
+        self.assertRegex(said, r"^Tracked #\d+: Harborview Robotics - Platform Data Engineer\. No company application link")
         jid = int(said.split("#")[1].split(":")[0])
         job = db.con().execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
         self.assertEqual((job["location"], job["url"]), ("Tacoma, WA, US", self.fix + "greenhouse.html"))
         self.assertIn("USD 150000-185000 YEAR", job["jd"])
         self.assertIn("telemetry lake for our warehouse robots", job["jd"])
         self.assertNotIn("&lt;", job["jd"])
-        self.assertEqual(self.press(popup, "#capture"), f"Already on your Board (#{jid}).")
+        self.assertTrue(self.press(popup, "#capture").startswith(f"Already on your Board (#{jid})."))
         self.assertEqual(tab.evaluate("__acts"), [])  # capture only reads the page
+
+    def test_capture_keeps_the_company_link_and_fill_drafts_open_questions(self):  # pass 43
+        tab, popup = self.form("ashby.html")
+        tab.evaluate("""() => {
+          const a = document.createElement('a');  // a board's 'apply on the company site' redirect
+          a.href = 'https://www.linkedin.com/jobs/view/externalApply/9?url=' + encodeURIComponent('https://boards.greenhouse.io/copperline/jobs/42');
+          a.textContent = 'Apply on company website';
+          document.body.prepend(a);
+          const l = document.createElement('label'), t = document.createElement('textarea');
+          l.htmlFor = t.id = t.name = 'xq';
+          l.textContent = 'Describe a data pipeline you rebuilt.';
+          (document.querySelector('form') || document.body).append(l, t); }""")
+        said = self.press(popup, "#capture")
+        self.assertIn("The apply agent can apply on boards.greenhouse.io (greenhouse); you review before it submits.", said)
+        jid = int(said.split("#")[1].split(":")[0].split(")")[0])
+        self.assertEqual(db.get_job(jid)["apply_url"], "https://boards.greenhouse.io/copperline/jobs/42")
+        self.assertEqual(tab.evaluate("__acts"), [])  # the link was read, never opened
+        self.addCleanup(setattr, type(self), "ai_json", type(self).ai_json)
+        type(self).ai_json = type(self).ai_json | {"answer": "I rebuilt the nightly ETL on Spark and Airflow.", "missing": ""}
+        said = self.press(popup, "#fill")
+        self.assertIn("1 AI drafts (check each)", said)
+        self.assertIn("Nothing was submitted", said)
+        self.assertEqual(self.val(tab, "#xq"), "I rebuilt the nightly ETL on Spark and Airflow.")
+        self.assertEqual(self.val(tab, "#f2a4"), "")  # desired salary: never an AI draft, and not ticked
+        self.assertIn("xq", self.lit(tab))
+        self.assertEqual(tab.evaluate("__acts"), [])
 
     def test_fill_types_empty_fields_highlights_and_never_submits(self):
         tab, popup = self.form("greenhouse.html")
+        popup.uncheck("#aidraft")  # this test is the saved-answers path; AI drafts: test_capture_keeps_the_company_link...
         tab.fill("#phone", "555-0199")  # typed by you before Fill: never overwritten
         tab.evaluate("__acts.length = 0")
         said = self.press(popup, "#fill")
@@ -281,6 +321,38 @@ class Extension(E2ETestCase):
             self.assertEqual(got["fields"], json.loads(want.read_text(encoding="utf-8")), f.name)
             tab.close()
             popup.close()
+
+    def test_background_scan_reads_a_board_results_page_into_all_jobs(self):  # extscan.py + background.js / scan.js
+        import time
+
+        from lodestar import extscan, settings
+
+        self.form("generic.html")  # paired: the worker reads the same pairing from chrome.storage
+        old = settings.pref("ext_scan")
+        settings.set_pref("ext_scan", True)
+        self.addCleanup(settings.set_pref, "ext_scan", old)
+        db.add_watch("search:fictional scan role", "", {"location": "Remote"})
+        clear = lambda: (db.con().execute("DELETE FROM meta WHERE key LIKE 'extscan:%'"),  # noqa: E731
+                         db.con().execute("DELETE FROM watches WHERE url='search:fictional scan role'"),
+                         db.con().execute("DELETE FROM postings WHERE sources LIKE '%(extension)%'"), db.con().commit())
+        self.addCleanup(clear)
+        for site in extscan.SITES[2:] + ("LinkedIn",):  # only Indeed is due in this run
+            extscan._set(site, last=time.time() + 86400)
+        seen = []
+        self.ctx.route(re.compile(r"^https://www\.indeed\.com/"), lambda r: (seen.append(r.request.url), r.fulfill(
+            status=200, content_type="text/html", body=BOARD)))
+        sw = self.ctx.service_workers[0] if self.ctx.service_workers else self.ctx.wait_for_event("serviceworker")
+        self.assertEqual(sw.evaluate("scanOnce()"), f"read {len(seen)}")  # Indeed only: one page per saved search
+        self.assertIn("https://www.indeed.com/jobs?q=fictional+scan+role&l=Remote", seen)
+        n = len(seen)
+        rows = db.con().execute("SELECT title, company, location, url FROM postings WHERE sources LIKE '%Indeed (extension)%' "
+                                "ORDER BY title").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [
+            ("Fictional Pipeline Engineer", "Harborview Robotics", "Remote", "https://www.indeed.com/viewjob?jk=0a1b2c3d4e5f6a7b"),
+            ("Fictional Platform Analyst", "Example Mills", "Springfield, IL", "https://www.indeed.com/viewjob?jk=1a2b3c4d5e6f7a8b")])
+        self.assertFalse([pg for pg in self.ctx.pages if "indeed.com" in pg.url])  # its window is gone
+        self.assertEqual(sw.evaluate("scanOnce()"), "read 0")  # inside the window: nothing due, nothing opened
+        self.assertEqual(len(seen), n)
 
     def test_revoked_browser_is_told_and_keeps_its_pairing_until_unpair(self):
         tab, popup = self.form("lever.html")

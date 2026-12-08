@@ -4,6 +4,8 @@
 param([switch]$Purge)
 Set-Location $PSScriptRoot
 foreach ($t in @("lodestar", "jobbot")) { schtasks /Delete /TN $t /F 2>$null | Out-Null }
+# "start on boot" (Setup): the per-user sign-in entry
+Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name Lodestar -ErrorAction SilentlyContinue
 $programs = [Environment]::GetFolderPath("Programs")
 foreach ($dir in @([Environment]::GetFolderPath("Desktop"), (Join-Path $programs "Lodestar"), (Join-Path $programs "lodestar"))) {
   foreach ($n in @("Lodestar.lnk", "Lodestar monitor.lnk", "lodestar.lnk", "lodestar monitor.lnk")) { Remove-Item -Force (Join-Path $dir $n) -ErrorAction SilentlyContinue }
