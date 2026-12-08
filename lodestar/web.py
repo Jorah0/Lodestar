@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import __version__, advisor, ai, apply, apply_agent, approvals, careers, codes, comp, connections, db, extension, extras, jobmodel, log, loop, mailconn, oauth, pacing, paydata, pipeline, settings, vault
+from . import __version__, advisor, ai, apply, apply_agent, approvals, careers, codes, comp, connections, db, extension, extras, extscan, jobmodel, log, loop, mailconn, oauth, pacing, paydata, pipeline, settings, vault
 from .config import ALERTS, PROFILE
 
 STATIC = Path(__file__).parent / "static"
@@ -1470,7 +1470,8 @@ class Handler(BaseHTTPRequestHandler):
         except BaseException as e:
             self._json({"error": str(e)}, 500)
 
-    EXT_ROUTES = ("/api/ext/pair", "/api/ext/ping", "/api/ext/capture", "/api/ext/applied", "/api/ext/keywords", "/api/ext/autofill")
+    EXT_ROUTES = ("/api/ext/pair", "/api/ext/ping", "/api/ext/capture", "/api/ext/applied", "/api/ext/keywords", "/api/ext/autofill",
+                  "/api/ext/scan", "/api/ext/listings")
 
     def _ext_post(self, path: str):
         """The browser extension's routes, a closed table: signed with its own secret (extension.verify), never the page
@@ -1504,7 +1505,8 @@ class Handler(BaseHTTPRequestHandler):
         eid = extension.verify(self.headers.get("X-Lodestar-Ext"), origin, "POST", port, path, raw)
         if not eid:
             return self._json({"error": "not paired"}, 401)
-        USED[0] += 1
+        if path not in ("/api/ext/ping", "/api/ext/scan", "/api/ext/listings"):  # the background worker's own calls
+            USED[0] += 1  # are not you using Lodestar (desktop.watch_idle)
         POSTING.add(self)
         if path == "/api/ext/autofill" and (wait := pacing.check(p.get("url"))):  # pass 36: paced job sites
             return self._json({"error": wait}, 429)
@@ -1520,12 +1522,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(mark_applied(p, "extension"))
             if path == "/api/ext/keywords":  # pass 53: missing keywords for the open posting
                 return self._json(page_keywords(p))
+            if path == "/api/ext/scan":  # the background worker: which board search pages to read now
+                return self._json(extscan.due())
+            if path == "/api/ext/listings":  # the job cards it read on one of them
+                return self._json(extscan.ingest(p))
             qs = p.get("questions") if isinstance(p.get("questions"), list) else []
             qs = list(dict.fromkeys(" ".join(q.split())[:200] for q in qs if isinstance(q, str) and q.strip()))[:100]
             return self._json(extras.ext_autofill(qs, p.get("eeo") is True, p.get("salary") is True, p.get("url"),
                                                 p.get("ai") is True))
-        except SystemExit as e:  # a user-facing message (template profile, Full AI on)
+        except (SystemExit, extscan.Bad) as e:  # a user-facing message (template profile, Full AI on)
             return self._json({"error": str(e)}, 400)
+        except extscan.Off as e:
+            return self._json({"error": str(e)}, 409)
         except Exception as e:
             log.get("web").exception("extension route %s failed", path)
             return self._json({"error": f"{type(e).__name__}: {e}"[:300]}, 500)

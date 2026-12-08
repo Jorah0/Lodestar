@@ -382,6 +382,96 @@ class Capture(Base):
         self.assertEqual(self.ext(cred, "/api/ext/capture", {"title": "x", "url": url})[0], 200)
 
 
+class BoardScan(Base):
+    """Background board scan (extscan.py): off by default, paced per board, only that board's links stored, a sign-in
+    wall or CAPTCHA rests the board a day with one notice."""
+
+    def setUp(self):
+        super().setUp()
+        from lodestar import extscan, util
+
+        old = {k: settings.pref(k) for k in ("ext_scan", "ext_scan_hours")}
+        self.addCleanup(lambda: [settings.set_pref(k, v) for k, v in old.items()])
+        clear = lambda: (db.con().execute("DELETE FROM meta WHERE key LIKE 'extscan:%'"),  # noqa: E731
+                         db.con().execute("DELETE FROM watches WHERE url LIKE 'search:scan %'"),
+                         db.con().execute("DELETE FROM postings WHERE sources LIKE '%(extension)%'"), db.con().commit())
+        clear()
+        self.addCleanup(clear)
+        self.notes = []
+        real = util.notify
+        util.notify = self.notes.append
+        self.addCleanup(setattr, util, "notify", real)
+        self.x = extscan
+
+    def test_off_by_default_hands_out_nothing(self):
+        self.assertIs(settings.PREFS["ext_scan"], False)  # the shipped default
+        settings.set_pref("ext_scan", False)
+        db.add_watch("search:scan data engineer", "", {"location": "Portland, OR"})
+        st, out, _ = self.ext(self.pair(), "/api/ext/scan", {})
+        self.assertEqual((st, out["urls"]), (200, []))
+        self.assertIn("off", out["note"])
+        st, out, _ = self.ext(self.pair(), "/api/ext/listings", {"site": "Indeed", "url": "https://www.indeed.com/jobs?q=x",
+                                                                 "rows": []})
+        self.assertEqual(st, 409)  # switched off mid-run: the worker stops, nothing more is stored
+
+    def test_the_workers_calls_never_count_as_you_using_lodestar(self):  # desktop.watch_idle reads web.USED
+        settings.set_pref("ext_scan", True)
+        cred, before = self.pair(), web.USED[0]
+        for path, body in (("/api/ext/ping", {}), ("/api/ext/scan", {}),
+                           ("/api/ext/listings", {"site": "Indeed", "url": "https://www.indeed.com/jobs?q=x", "rows": []})):
+            self.assertEqual(self.ext(cred, path, body)[0], 200, path)
+        self.assertEqual(web.USED[0], before)
+
+    def test_due_builds_each_boards_search_once_per_window(self):
+        settings.set_pref("ext_scan", True)
+        # a long interval by default (a day per site) and never under 12 hours: boards flag frequent readers
+        self.assertEqual((settings.PREFS["ext_scan_hours"], settings.RANGES["ext_scan_hours"]), (24, (12, 168)))
+        with self.assertRaises(SystemExit):
+            settings.set_pref("ext_scan_hours", 6)
+        settings.set_pref("ext_scan_hours", 24)
+        self.assertEqual(self.x.due()["urls"], [])  # no saved search: nothing to read
+        db.add_watch("search:scan data engineer", "", {"location": "Portland, OR"})
+        got = self.x.due(now=1_000_000)["urls"]
+        self.assertEqual([u["site"] for u in got], list(self.x.SITES))
+        self.assertIn({"site": "Indeed", "url": "https://www.indeed.com/jobs?q=scan+data+engineer&l=Portland%2C+OR"}, got)
+        self.assertEqual(self.x.due(now=1_000_000 + 23 * 3600)["urls"], [])  # inside the window: none again
+        self.assertEqual(len(self.x.due(now=1_000_000 + 24 * 3600)["urls"]), 5)
+
+    def test_listings_keep_only_that_boards_links_and_land_in_all_jobs(self):
+        settings.set_pref("ext_scan", True)
+        cred = self.pair()
+        page = "https://www.indeed.com/jobs?q=scan"
+        rows = [{"title": "Fictional Scan Engineer", "company": "Scan Co", "location": "Remote",
+                 "url": "https://www.indeed.com/viewjob?jk=0a1b2c3d4e5f"},
+                {"title": "Elsewhere", "company": "X", "url": "https://evil.example/viewjob?jk=1"},  # another site
+                {"title": "Lookalike", "company": "X", "url": "https://indeed.evil.xyz/viewjob?jk=4"},  # not indeed.com
+                {"title": "Plain http", "company": "X", "url": "http://www.indeed.com/viewjob?jk=2"},
+                {"title": "", "company": "X", "url": "https://www.indeed.com/viewjob?jk=3"}]
+        st, out, _ = self.ext(cred, "/api/ext/listings", {"site": "Indeed", "url": page, "rows": rows})
+        self.assertEqual((st, out["stored"]), (200, 1), out)
+        got = db.con().execute("SELECT title, company, sources FROM postings WHERE sources LIKE '%(extension)%'").fetchall()
+        self.assertEqual([(r[0], r[1]) for r in got], [("Fictional Scan Engineer", "Scan Co")])
+        self.assertIn("Indeed (extension)", got[0][2])
+        st, out, _ = self.ext(cred, "/api/ext/listings", {"site": "Indeed", "url": "https://evil.example/", "rows": rows})
+        self.assertEqual(st, 400)  # the page itself must be on the board it names
+        self.assertEqual(self.call("POST", "/api/ext/listings", {"site": "Indeed", "url": page, "rows": rows},
+                                   {"Origin": EXT})[0], 401)  # unsigned
+
+    def test_a_sign_in_wall_rests_the_board_a_day_with_one_notice(self):
+        settings.set_pref("ext_scan", True)
+        db.add_watch("search:scan analyst", "", {})
+        url = "https://www.linkedin.com/jobs/search/?keywords=scan"
+        out = self.x.ingest({"site": "LinkedIn", "url": url, "blocked": "login",
+                             "rows": [{"title": "t", "url": "https://www.linkedin.com/jobs/view/1/"}]}, now=2_000_000)
+        self.assertEqual(out, {"stored": 0, "rested": True})
+        self.x.ingest({"site": "LinkedIn", "url": url, "blocked": "check"}, now=2_000_100)
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("LinkedIn showed a sign-in page", self.notes[0])
+        sites = lambda t: {u["site"] for u in self.x.due(now=t)["urls"]}  # noqa: E731
+        self.assertNotIn("LinkedIn", sites(2_000_200))
+        self.assertIn("LinkedIn", sites(2_000_100 + self.x.BACKOFF + 1))
+
+
 class Autofill(Base):
     def setUp(self):
         super().setUp()

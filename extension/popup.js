@@ -6,48 +6,16 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const PORTS = Array.from({ length: 10 }, (_, i) => 8765 + i);  // ponytail: 10 ports; past 8774 the paired port is tried first
-const enc = new TextEncoder();
 let cred = null;  // {port, id, secret}
 let live = null;  // the proof-verified port of this popup session
 let tab = null;
+// api.js holds the signer and the one fetch; these bind it to this popup's pairing
+const post = (port, path, obj, signed) => LodestarApi.post(cred, port, path, obj, signed);
+const ping = (port) => LodestarApi.ping(cred, port);
 
 function say(text, kind) {
   $("status").textContent = text;
   $("status").className = kind || "";
-}
-
-async function hmac(secret, msg) {
-  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(msg)));
-  return Array.from(sig, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-// the one network call: POST <port>/api/ext/<route>, signed with X-Lodestar-Ext unless pairing
-async function post(port, path, obj, signed = true) {
-  if (!/^\/api\/ext\/[a-z]+$/.test(path)) throw new Error("not an extension route");
-  const body = JSON.stringify(obj || {});
-  const headers = { "Content-Type": "application/json" };
-  if (signed) {
-    const ts = Math.floor(Date.now() / 1000);
-    headers["X-Lodestar-Ext"] = `${cred.id}.${ts}.${await hmac(cred.secret, `${ts}\nPOST\n${port}\n${path}\n${body}`)}`;
-  }
-  const r = await fetch(`http://127.0.0.1:${port}${path}`, {
-    method: "POST", headers, body, signal: AbortSignal.timeout(path === "/api/ext/ping" ? 2000 : 60000),
-  });
-  let data = {};
-  try { data = await r.json(); } catch (e) { /* not Lodestar */ }
-  return { status: r.status, data };
-}
-
-async function ping(port) {  // {version} when this port proved it holds our secret; {status: 401}; else null
-  try {
-    const { status, data } = await post(port, "/api/ext/ping", {});
-    if (status === 401) return { status };
-    const fresh = status === 200 && Number.isInteger(data.ts) && Math.abs(Date.now() / 1000 - data.ts) <= 120;
-    return fresh && data.proof === await hmac(cred.secret, `pong\n${data.ts}\n${port}`) ? { version: String(data.version || "") } : null;
-  } catch (e) {
-    return null;
-  }
 }
 
 async function connect() {

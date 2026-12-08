@@ -32,7 +32,7 @@ platform-test-matrix outcomes-platform-update-check outcomes-platform-update-app
 outcomes-platform-update-loop outcomes-platform-update-exe outcomes-platform-update-cli
 outcomes-platform-update-ui outcomes-platform-update-restart outcomes-platform-update-safety
 ui-sweep-69 outcomes-platform-planned-ai-history ui-sweep-70 extension-pairing extension-signed-routes
-extension-capture extension-autofill extension-bookmarklets-pref extension-popup-pairing extension-popup-capture
+extension-capture extension-autofill extension-bookmarklets-pref extension-popup-pairing extension-popup-capture extension-background-scan
 extension-fill extension-honeypots extension-matcher extension-manifest outcomes-platform-planned-paydata
 paydata-data paydata-fetch-cache paydata-uses paydata-ui
 outcomes-platform-restore outcomes-platform-palette

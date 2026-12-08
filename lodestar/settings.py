@@ -111,6 +111,9 @@ PREFS = {
     # public BLS pay figures per job (paydata.py): off = Lodestar never contacts api.bls.gov; on = the drawer fetches
     # the job you open and the monitor loop fills the rest (at most one BLS query a cycle)
     "market_pay": False,
+    # background board scan through the paired extension (extscan.py): off = it never opens a job site
+    "ext_scan": False,
+    "ext_scan_hours": 24,  # a day per site by default; never under 12 (boards flag frequent readers)
     # fit score (fit.py): private, read only by the deterministic score on this machine
     "fit_weights": {},  # part=number overrides of data/fit.json (skills, role, experience, location, pay, ai); 0 = off
     "work_authorization": "",  # needs_sponsorship: a posting that says 'no sponsorship' is blocked
@@ -200,6 +203,11 @@ PREF_HELP = {  # Tools > Preferences: a plain label and one line of help per key
                      "(the page a bookmarklet runs on can read its token)"),
     "calendar_freebusy": ("Calendar busy times (Google)", "on: interview replies and proposed slots avoid times your Google "
                           "Calendar shows busy (sign in with Google again under Email to allow it; only free/busy is read)"),
+    "ext_scan": ("Background board scan (extension)", "on: the paired browser extension opens your saved "
+                 "searches on LinkedIn, Indeed, Glassdoor, ZipRecruiter and SimplyHired in your browser and saves the "
+                 "job cards to All jobs (read only; a sign-in or CAPTCHA page rests that site a day). Against those "
+                 "sites' terms: your accounts carry the risk"),
+    "ext_scan_hours": ("Background scan every (hours)", "how often each site is read (12-168; default 24: longer is safer for your accounts)"),
     "market_pay": ("Market pay (BLS)", "public BLS wage percentiles for each job's occupation and area; sends only "
                    "occupation and area codes to api.bls.gov (25 queries a day, 500 with a free BLS_API_KEY)"),
     "fit_weights": ("Fit weights", "part=number, e.g. skills=40 (0 turns a part off; 'reset' = the defaults): skills, role, "
@@ -250,7 +258,7 @@ RANGES = {"followup_days": (1, 90), "auto_track_min_score": (0, 100), "weekly_ta
           "autopilot_ai_per_cycle": (0, 500), "autopilot_ai_per_day": (0, 500), "autopilot_jobs_per_cycle": (0, 50),
           "years_experience": (0, 60), "auto_track_daily_max": (0, 100),
            "apply_agent_daily_cap": (0, 25), "ai_crosscheck_rounds": (0, 3), "apply_agent_site_daily_cap": (0, 25), "autopilot_apply_daily": (0, 25), "apply_agent_min_fit": (0, 100),
-           "captcha_daily_max": (0, 100), "captcha_max_attempts": (1, 5), "login_max_failures": (1, 5)}  # whole-number prefs: a negative followup_days would nudge every job each cycle
+           "captcha_daily_max": (0, 100), "captcha_max_attempts": (1, 5), "login_max_failures": (1, 5), "ext_scan_hours": (12, 168)}  # whole-number prefs: a negative followup_days would nudge every job each cycle
 GOALS = ("contacts", "tailored_applications", "mock_sessions", "applications")  # quality first, raw volume last
 
 
