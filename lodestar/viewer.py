@@ -36,10 +36,17 @@ class Unconfirmed(SystemExit):
     """The fact guard found lines your profile does not support; export again with confirm to go ahead."""
 
 
-def _load() -> dict:
+def _load(strict: bool = False) -> dict:
+    """strict: for a caller that saves the result again; a file that stays unreadable is raised, never read as empty."""
+    from .util import read_shared
+
     try:
-        return json.loads(STORE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return json.loads(read_shared(STORE) or "{}")
+    except OSError:
+        if strict:
+            raise
+        return {}
+    except ValueError:
         return {}
 
 
@@ -110,7 +117,7 @@ def clean_opts(o) -> dict:
 def save_opts(ref, opts) -> dict:
     """Keep this document's formatting (empty: back to the saved look). The newest 300 documents are kept."""
     src, o = source(ref), clean_opts(opts)
-    data = _load()
+    data = _load(strict=True)
     data.pop(src["key"], None)
     if o:
         data[src["key"]] = o
@@ -233,7 +240,8 @@ def choices() -> dict:
     from .resume import STYLES
 
     return {"template": list(STYLES), "font": list(render.FONTS), "accent": render.ACCENTS,
-            **{k: list(v) for k, v in render.CHOICES.items()}, "pages": [0, 1, 2], "ranges": render.RANGES}
+            **{k: list(v) for k, v in render.CHOICES.items()}, "pages": [0, 1, 2], "ranges": render.RANGES,
+            "looks": render.LOOKS}
 
 
 def differences(a: str, b: str, resume: bool) -> list[str]:

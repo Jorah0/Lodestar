@@ -1,7 +1,8 @@
 """The apply agent's browser layer (docs/APPLY_AGENT.md): its own Edge / Chrome window on a dedicated profile, the
 navigation guard, the page scan and the one write path. Playwright is imported lazily (open_browser), so everything
-else here imports and tests without it. Nothing here hides automation: no stealth, no user-agent or webdriver changes,
-no CAPTCHA solving (tests/test_apply_engine.Static).
+else here imports and tests without it. Nothing here hides automation: no stealth, no user-agent or webdriver changes.
+The CAPTCHA auto-solver (captcha.py, pass 57) may drive the page's own widgets within the no-spam caps; everything
+else it does stays inside the apply agent's guard.
 
 Page text is untrusted data. The scan runs in the page's main world (extension/matcher.js + content.js in agent mode),
 so its output is only a hint: apply_agent.build_plan makes every safety decision in Python, writes go only to planned
@@ -21,6 +22,11 @@ ATS = {
     "workday": r"(?:^|\.)myworkday(?:jobs|site)?\.com$", "icims": r"(?:^|\.)icims\.com$", "taleo": r"(?:^|\.)taleo\.net$",
 }
 SIBLINGS = {"greenhouse": ("boards.greenhouse.io", "job-boards.greenhouse.io")}  # one board, two hosts
+# ponytail: Indeed Apply's form host; LinkedIn's Easy Apply is a dialog on the posting's own host. Any other hop asks you
+# (Continue here); add a board's form host here once a run shows it.
+BOARD_SIBLINGS = ((re.compile(r"(?:^|\.)indeed\.[a-z.]{2,12}$"), ("smartapply.indeed.com",)),)
+# A board's posting page (apply_on_boards): the button that opens its own application form, pressed once per run.
+START_RE = re.compile(r"^(?:easy apply|apply now|1-click apply|quick apply)\b", re.I)  # never "Apply on company site"
 NEXT_RE = re.compile(r"^(?:next|continue|save (?:and|&) continue|review(?: application)?)\b", re.I)
 SUBMIT_RE = re.compile(r"^(?:submit(?: (?:my |your )?application)?|send application|apply|apply now|finish)$", re.I)
 THIRD_PARTY_RE = re.compile(r"linkedin|indeed|glassdoor|ziprecruiter|google|facebook|apple|seek|autofill", re.I)
@@ -30,8 +36,17 @@ APPLIED_RE = re.compile(r"you(?:'ve| have) already applied|already submitted an 
 CODE_RE = re.compile(r"verify (?:that )?you(?:'re| are) (?:a )?human|security code|verification code|enter the code "
                      r"(?:we|that was) sent|one-time (?:pass)?code", re.I)
 REF_RE = re.compile(r"(?:confirmation|reference|application)\s*(?:number|no\.?|#|id)\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{3,})", re.I)
-CHALLENGE = ('iframe[src*="recaptcha/api2/bframe"], iframe[src*="recaptcha/enterprise/bframe"], iframe[src*="hcaptcha.com"], '
-             'iframe[src*="challenges.cloudflare.com"]')
+# Visible challenge frames only. The agent never interacts with these widgets: blocker() hands their window to the user.
+# Include the checkbox/anchor frames as well as the expanded prompts, so a form is not filled around an unchecked check.
+CHALLENGE = ('iframe[src*="recaptcha/api2/anchor"], iframe[src*="recaptcha/api2/bframe"], '
+             'iframe[src*="recaptcha/enterprise/anchor"], iframe[src*="recaptcha/enterprise/bframe"], '
+             'iframe[src*="recaptcha.net/recaptcha/"], iframe[src*="hcaptcha.com"], '
+             'iframe[src*="challenges.cloudflare.com"], iframe[src*="arkoselabs.com"], '
+             'iframe[src*="funcaptcha.com"], iframe[src*="geetest.com"], iframe[src*="friendlycaptcha.com"]')
+# The widgets' own response fields on the host page: a token there means you solved the check (read only, never set).
+SOLVED_BY = {"recaptcha": 'textarea[name="g-recaptcha-response"]', "hcaptcha.com": 'textarea[name="h-captcha-response"]',
+             "challenges.cloudflare.com": 'input[name="cf-turnstile-response"]',
+             "friendlycaptcha.com": 'input[name="frc-captcha-solution"]'}
 BUTTONS = 'button, input[type="submit"], input[type="button"], [role="button"], a[role="button"]'
 CAPS = {"label": 300, "option": 100, "options": 200, "value": 4000}  # untrusted page strings, capped
 
@@ -56,14 +71,15 @@ def hosts_for(url: str) -> list[str]:
     """A run's allowed main-frame hosts: the apply link's exact host, plus its ATS's sibling hosts. Never a registrable
     domain (no public suffix list: careers-acme.azurewebsites.net must not allow every *.azurewebsites.net)."""
     h = host(url)
-    return list(dict.fromkeys([h, *SIBLINGS.get(ats_of(h) or "", ())]))
+    return list(dict.fromkeys([h, *SIBLINGS.get(ats_of(h) or "", ()), *(x for rx, xs in BOARD_SIBLINGS if rx.search(h) for x in xs)]))
 
 
-def decide(url: str, app_main: bool, hosts, suspended: bool, forbidden) -> str:
+def decide(url: str, app_main: bool, hosts, suspended: bool, forbidden, boards: bool = False) -> str:
     """The guard's verdict for one navigation request: 'forbidden' (always aborted, in every page and frame, handoff
-    or not), 'offsite' (an application tab's main frame leaving the run's hosts: aborted, the run asks you), or 'ok'."""
+    or not), 'offsite' (an application tab's main frame leaving the run's hosts: aborted, the run asks you), or 'ok'.
+    boards (apply_agent.boards_open): a board is allowed only in an application tab whose run is on that very host."""
     h = host(url)
-    if forbidden(h):
+    if forbidden(h) and not (boards and app_main and h in hosts):
         return "forbidden"
     if app_main and not suspended and urlparse(url).scheme in ("http", "https") and h not in hosts:
         return "offsite"
@@ -154,11 +170,11 @@ class Tab:
 
     def blocker(self) -> str | None:
         """captcha | code | login when a challenge, a code request or a sign-in page shows; invisible reCAPTCHA is
-        not one (and is never touched)."""
+        not one (and is never touched). A widget you already solved (its response field holds a token) is not either:
+        the run carries on by itself."""
         try:
-            for el in self.page.locator(CHALLENGE).all():
-                if el.is_visible() and (box := el.bounding_box()) and box["width"] > 10 and box["height"] > 10:
-                    return "captcha"
+            if self._challenge() == "pending":
+                return "captcha"
             for f in self._allowed_frames():
                 if f.locator('input[type="password"]').filter(visible=True).count():
                     return "login"
@@ -167,6 +183,120 @@ class Tab:
         except Exception:
             return None
         return "code" if CODE_RE.search(self.text()) else None
+
+    def _challenge(self) -> str:
+        """'pending' while any visible challenge frame lacks its own token, else 'clear'. Raises on a page error.
+        Each frame is judged by its own type's field (SOLVED_BY); a type with none (Arkose, GeeTest) is never solved."""
+        for el in self.page.locator(CHALLENGE).all():
+            if not (el.is_visible() and (box := el.bounding_box()) and box["width"] > 10 and box["height"] > 10):
+                continue
+            try:
+                src = el.get_attribute("src") or ""
+            except Exception:  # an unreadable frame: an unknown type, so pending
+                src = ""
+            sel = next((s for k, s in SOLVED_BY.items() if k in src), None)
+            vals = [f.input_value() for f in self.page.locator(sel).all()] if sel else []
+            if not (vals and all(v.strip() for v in vals)):
+                return "pending"
+        return "clear"
+
+    def solved(self) -> bool:
+        """Positive evidence only: no visible challenge is still pending. A page error is not evidence."""
+        try:
+            return self._challenge() == "clear"
+        except Exception:
+            return False
+
+    # --- the CAPTCHA auto-solver's page-object protocol (captcha.solve uses it; the model is Ollama first)
+    def _cap_el(self):
+        """The first visible challenge element (or None); its type from its src (captcha's kinds)."""
+        try:
+            for el in self.page.locator(CHALLENGE).all():
+                if not (el.is_visible() and (box := el.bounding_box()) and box["width"] > 10 and box["height"] > 10):
+                    continue
+                try:
+                    src = el.get_attribute("src") or ""
+                except Exception:
+                    src = ""
+                low = src.lower()
+                kind = ("geetest" if "geetest" in low else "recaptcha" if "recaptcha" in low
+                        else "hcaptcha" if "hcaptcha" in low else "turnstile" if "challenges.cloudflare" in low
+                        else "arkose" if ("funcaptcha" in low or "arkose" in low)
+                        else "friendly" if "friendlycaptcha" in low else "text" if ("mtcaptcha" in low or "captcha" in low)
+                        else "unknown")
+                return el, kind
+        except Exception:
+            return None, ""
+        return None, ""
+
+    def captcha(self) -> dict | None:
+        """The challenge for the solver: {type, screenshot} (the element's own pixels) or None. A type the solver
+        does not drive is still reported (captcha._can_drive decides); a page error is None, not a crash."""
+        el, kind = self._cap_el()
+        if not el:
+            return None
+        try:
+            shot = el.screenshot()
+        except Exception:
+            shot = b""
+        return {"type": kind, "screenshot": shot or b"", "hint": ""}
+
+    def captcha_do(self, kind: str, answer) -> None:
+        """Perform the model's answer, best effort (type into the input / drag the slider / click the checkbox).
+        A type we cannot drive raises (captcha.solve catches it and hands the check to the user)."""
+        el, _ = self._cap_el()
+        page = el.content_frame() if el else self.page
+        if not page:
+            page = self.page
+        try:
+            if kind in ("puzzle", "geetest", "slider"):
+                box = page.locator(".geetest_slider_button").first
+                b = box.bounding_box()
+                x0, y0 = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+                box.hover()
+                box.mouse_down()
+                d = max(0, min(300, int(answer)))
+                x = d
+                while x > 0:
+                    step = min(24, x)
+                    box.mouse_move(x0 + x, y0, steps=2)
+                    x -= step
+                box.mouse_up()
+            elif kind in ("checkbox",):
+                for sel in (".recaptcha-checkbox-border", ".h-captcha input[type=checkbox]",
+                            ".cf-turnstile input[type=checkbox]", ".frc-captcha input[type=checkbox]"):
+                    try:
+                        loc = page.locator(sel).first
+                        if loc.count():
+                            loc.click()
+                            return
+                    except Exception:
+                        continue
+            else:  # a text captcha: type into the page's own input
+                val = str(answer)
+                for scope in (self.page, page):
+                    for sel in ("input.mtcap-inputtext", "input[type=text]:visible", "input:not([type=checkbox])"):
+                        try:
+                            loc = scope.locator(sel)
+                            if loc.count():
+                                loc.first.fill(val)
+                                return
+                        except Exception:
+                            continue
+                raise SystemExit("no captcha input to type into")
+        except Exception:
+            raise
+
+    def captcha_solved(self) -> bool:
+        """Positive evidence the check is cleared: the widget's own response field holds a token (solved), or the
+        page says it verified (GeeTest's 'Verification Success' text). A page error is not evidence."""
+        if self.solved():
+            return True
+        try:
+            return bool(re.search(r"verification (?:success|passed)|you'?re (?:now )?verified|challenge (?:solved|passed)",
+                                  self.text(4000), re.I))
+        except Exception:
+            return False
 
     def errors(self) -> list[str]:
         out = []
@@ -197,8 +327,8 @@ class Tab:
         return out
 
     def button(self, kind: str) -> dict | None:
-        """The one visible 'next' or 'submit' button (by its text), or None (none, or more than one: ambiguous)."""
-        rx = NEXT_RE if kind == "next" else SUBMIT_RE
+        """The one visible 'next', 'submit' or 'start' button (by its text), or None (none, or more than one: ambiguous)."""
+        rx = {"next": NEXT_RE, "submit": SUBMIT_RE, "start": START_RE}[kind]
         hits = [b for b in self.buttons() if rx.search(b["text"]) and not THIRD_PARTY_RE.search(b["text"])]
         return hits[0] if len({b["text"].lower() for b in hits}) == 1 else None
 
@@ -258,8 +388,8 @@ class Tab:
 class Browser:
     """The agent's browser: one persistent context on the agent profile, the guard on every request it makes."""
 
-    def __init__(self, pw, context, forbidden):
-        self.pw, self.context, self.forbidden = pw, context, forbidden
+    def __init__(self, pw, context, forbidden, boards: bool = False):
+        self.pw, self.context, self.forbidden, self.boards = pw, context, forbidden, boards
         self.tabs = {}  # page -> Tab
         context.route("**/*", self._route)
         context.set_default_timeout(15_000)
@@ -275,7 +405,7 @@ class Browser:
             except Exception:
                 tab = None
             verdict = decide(request.url, tab is not None, tab.hosts if tab else (), bool(tab and tab.suspended),
-                             self.forbidden)
+                             self.forbidden, self.boards)
             if verdict == "ok":
                 return route.continue_()
             if tab:
@@ -298,7 +428,7 @@ class Browser:
         def navigated(frame):  # belt and braces: pushState and anything the route did not see
             if frame == page.main_frame:
                 h = host(frame.url)
-                if self.forbidden(h):
+                if self.forbidden(h) and not (self.boards and h in tab.hosts):
                     tab.forbidden_hit = h
                 elif h and not tab.suspended and h not in tab.hosts and urlparse(frame.url).scheme in ("http", "https"):
                     tab.offsite = (h, frame.url)
@@ -358,22 +488,26 @@ BLOCK_RULES = [f"MAP {p} ~NOTFOUND" for p in ("*linkedin.*", "*indeed.*", "*glas
                                               "lnkd.in", "*.lnkd.in")]
 
 
-def open_browser(profile_dir, forbidden, headless: bool = False, launch: dict | None = None, resolver=()) -> Browser:
+def open_browser(profile_dir, forbidden, headless: bool = False, launch: dict | None = None, resolver=(),
+                 boards: bool = False) -> Browser:
     """Launch the agent's browser on profile_dir (lazy Playwright import). Headful unless a test or dry run asks; slow_mo
     only so you can follow along. Service workers are blocked: a route never sees what a worker intercepts.
-    resolver: test-only extra host-resolver rules (MAP * 127.0.0.1 keeps fictional fixture hosts on this machine)."""
+    resolver: test-only extra host-resolver rules (MAP * 127.0.0.1 keeps fictional fixture hosts on this machine).
+    boards (apply_agent.boards_open): no DNS block, so a board run can load its board; the route and the post-navigation
+    check still refuse a board anywhere but that run's own tab (a server redirect's hop in a popup is then not caught)."""
     from playwright.sync_api import sync_playwright
 
     if launch is None:
         from .resume import _browser
 
         launch = channel_for(_browser())
+    rules = [*([] if boards else BLOCK_RULES), *resolver]
     pw = sync_playwright().start()
     try:
         ctx = pw.chromium.launch_persistent_context(
             str(profile_dir), headless=headless, slow_mo=0 if headless else 100, viewport=None if not headless else
             {"width": 1280, "height": 900}, accept_downloads=False, service_workers="block",
-            args=["--disable-sync", "--host-resolver-rules=" + ", ".join([*BLOCK_RULES, *resolver])], **launch)
+            args=["--disable-sync", *(["--host-resolver-rules=" + ", ".join(rules)] if rules else [])], **launch)
     except Exception as e:
         pw.stop()
         msg = str(e)
@@ -381,4 +515,4 @@ def open_browser(profile_dir, forbidden, headless: bool = False, launch: dict | 
             raise ProfileBusy("the agent's browser profile is in use: close the sign-in window (or another Lodestar "
                               "running the agent; on Windows also Edge's background processes on it) first") from None
         raise
-    return Browser(pw, ctx, forbidden)
+    return Browser(pw, ctx, forbidden, boards)

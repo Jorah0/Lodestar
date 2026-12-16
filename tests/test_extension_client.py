@@ -27,7 +27,7 @@ class Static(unittest.TestCase):
                   r"innerHTML", r"outerHTML\s*=", r"insertAdjacentHTML", r"document\.write", r"\beval\(", r"new\s+Function",
                   r"chrome\.", r"\bfetch\(", r"XMLHttpRequest", r"WebSocket", r"sendBeacon", r"addEventListener\(\s*[\"']message",
                   r"\.checked\s*=", r"location\s*(\.href\s*)?=[^=]", r"\.assign\(\s*[\"'`]http", r"window\.open", r"setTimeout\(\s*[\"']"]
-        for name in ("content.js", "matcher.js"):
+        for name in ("content.js", "matcher.js", "scan.js"):  # scan.js: the background scan reads, never acts
             src = code(name)
             for rx in banned:
                 self.assertIsNone(re.search(rx, src), f"{name} contains {rx}")
@@ -39,29 +39,53 @@ class Static(unittest.TestCase):
     def test_popup_calls_only_extension_routes_and_renders_text(self):
         src = code("popup.js")
         self.assertNotRegex(src, r"innerHTML|insertAdjacentHTML|outerHTML|document\.write|\beval\(")
-        self.assertEqual(len(re.findall(r"\bfetch\(", src)), 1)  # one network call, inside post()
-        self.assertIn("fetch(`http://127.0.0.1:${port}${path}`", src)
-        self.assertIn(r'if (!/^\/api\/ext\/[a-z]+$/.test(path)) throw', src)
+        api = code("api.js")  # popup and background worker share it
+        self.assertEqual(len(re.findall(r"\bfetch\(", api)), 1)  # the one network call, inside post()
+        self.assertIn("fetch(`http://127.0.0.1:${port}${path}`", api)
+        self.assertIn(r'if (!/^\/api\/ext\/[a-z]+$/.test(path)) throw', api)
+        for name in ("popup.js", "background.js"):
+            self.assertNotRegex(code(name), r"\bfetch\(|XMLHttpRequest|WebSocket|innerHTML", name)
         calls = re.findall(r"\bawait post\(\s*[^,]+,\s*([^,]+),", src)
         self.assertEqual(len(calls), len(re.findall(r"\bpost\(", src)) - 1)  # every call but the definition, awaited
         for c in calls:
             self.assertRegex(c.strip(), r'^"/api/ext/[a-z]+"$')  # literal routes only; never "/", which holds the page token
         self.assertNotIn("storage.sync", src)
 
+    def test_background_worker_reads_board_pages_only_through_lodestar(self):
+        src = code("background.js")
+        routes = re.findall(r"LodestarApi\.post\(\s*cred,\s*cred\.port,\s*([^,]+),", src)
+        self.assertEqual(sorted(r.strip() for r in routes), ['"/api/ext/listings"', '"/api/ext/scan"'])
+        self.assertEqual(src.count("LodestarApi.post("), 2)
+        self.assertIn('files: ["scan.js"]', src)  # the only script it injects
+        self.assertEqual(src.count("executeScript("), 1)
+        self.assertIn('if (typeof url !== "string" || !BOARD.test(url)) continue;', src)  # opens board pages only
+        self.assertIn('focused: false, state: "minimized"', src)
+        # a site that showed a sign-in or check page is not opened again in the same run; switched off = stop
+        self.assertIn("if (resting.has(site)) continue;", src)
+        self.assertIn("if (answer.status === 409) break;", src)
+        self.assertEqual(src.count("tabs.update("), 1)
+        self.assertIn("chrome.tabs.update(tabId, { url });", src)  # only to load the board page it was handed
+        self.assertNotRegex(src, r"tabs\.sendMessage|\.click\(|chrome\.cookies|chrome\.debugger")
+
     def test_no_file_syncs_the_secret_or_runs_anywhere_by_itself(self):
         for f in EXT.rglob("*.js"):
             self.assertNotIn("storage.sync", f.read_text(encoding="utf-8"), f)  # it would copy the secret to the account
         html = (EXT / "popup.html").read_text(encoding="utf-8")
-        self.assertEqual(re.findall(r"<script\b[^>]*>", html), ['<script src="matcher.js">', '<script src="popup.js">'])
+        self.assertEqual(re.findall(r"<script\b[^>]*>", html),
+                         ['<script src="matcher.js">', '<script src="api.js">', '<script src="popup.js">'])
         self.assertNotRegex(html, r"\son\w+\s*=")  # no inline handlers (the CSP would block them anyway)
 
     def test_manifest_asks_for_the_minimum(self):
         m = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(m["manifest_version"], 3)
-        self.assertEqual(m["permissions"], ["activeTab", "scripting", "storage"])
-        self.assertEqual(m["host_permissions"], ["http://127.0.0.1/*"])
+        self.assertEqual(m["permissions"], ["activeTab", "scripting", "storage", "alarms"])
+        # the five boards for the background scan (idle until the ext_scan pref; background.js BOARD matches them)
+        self.assertEqual(m["host_permissions"], ["http://127.0.0.1/*"] + [f"https://*.{b}.com/*" for b in (
+            "linkedin", "indeed", "glassdoor", "ziprecruiter", "simplyhired")])
+        self.assertEqual(m["background"], {"service_worker": "background.js"})
+        self.assertLessEqual(len(m["description"]), 132)  # Chrome refuses a longer one
         self.assertEqual(m["externally_connectable"], {"ids": [], "matches": []})  # no page and no extension may message it
-        for k in ("content_scripts", "background", "web_accessible_resources", "optional_permissions",
+        for k in ("content_scripts", "web_accessible_resources", "optional_permissions",
                   "optional_host_permissions", "key", "update_url"):
             self.assertNotIn(k, m)
         self.assertNotIn("<all_urls>", json.dumps(m))
@@ -97,7 +121,7 @@ class Node(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
         self.assertRegex(r.stdout, r"(?m)^\S* ?pass (\d+)")
         self.assertRegex(r.stdout, r"(?m)fail 0")
-        for f in ("content.js", "matcher.js", "popup.js"):
+        for f in ("content.js", "matcher.js", "popup.js", "api.js", "background.js", "scan.js"):
             c = subprocess.run(["node", "--check", str(EXT / f)], capture_output=True, text=True, timeout=60)
             self.assertEqual(c.returncode, 0, f + c.stderr)
 

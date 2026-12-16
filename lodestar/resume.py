@@ -57,13 +57,40 @@ def profile_text() -> str:
     if not PROFILE.is_file():
         PROFILE.write_text(PROFILE_TEMPLATE, encoding="utf-8")
         raise SystemExit(f"Created {PROFILE}. Fill in your full history there, then rerun.")
-    return PROFILE.read_text(encoding="utf-8-sig")
+    from .util import read_shared
+
+    return read_shared(PROFILE, "utf-8-sig") or ""
 
 
 def app_dir(job) -> Path:
     d = APPS_DIR / f"{job['id']}-{slug(job['company'])}-{slug(job['title'])}"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+SUBMITTED = ("resume.md", "resume.docx", "resume.pdf", "cover_letter.md", "cover_letter.docx", "cover_letter.pdf",
+             "form_answers.md")
+
+
+def snapshot_submitted(job) -> Path | None:
+    """Copy the employer-facing documents of an application into its submitted/ folder with a sha256 manifest, once:
+    what was sent stays as it was when you edit the working copies later (blueprint 8.6). None when already taken."""
+    import hashlib
+    from datetime import datetime
+
+    d = app_dir(job)
+    sub = d / "submitted"
+    if (sub / "manifest.json").is_file():
+        return None
+    sub.mkdir(exist_ok=True)
+    files = {}
+    for name in SUBMITTED:
+        if (d / name).is_file():
+            shutil.copy2(d / name, sub / name)
+            files[name] = hashlib.sha256((sub / name).read_bytes()).hexdigest()
+    (sub / "manifest.json").write_text(json.dumps({"job_id": job["id"], "at": datetime.now().isoformat(timespec="seconds"),
+                                                   "files": files}, indent=1), encoding="utf-8")
+    return sub
 
 
 def write_doc(path: Path, text: str) -> Path:
@@ -147,6 +174,8 @@ def coverage(job, text: str | None = None, save: bool = True) -> dict:
     from . import ats
 
     cov = ats.match(_current_resume(job) if text is None else text, _jd(job), job["title"], db.ats_skip(job), job["company"])
+    jd_ = dict(job)
+    cov |= {"target": ats.TARGET, "ats": ats.ats_info(jd_.get("apply_url") or jd_.get("url"))}  # pass 53: the match report
     if save:
         d = app_dir(job)
         (d / "coverage.json").write_text(json.dumps(cov, indent=2), encoding="utf-8")
@@ -544,7 +573,9 @@ def cover_letter(job, use_council: bool = False, provider: str | None = None, to
     from .drafts import leaks, screen
 
     d = app_dir(job)
-    research = (d / "research.md").read_text(encoding="utf-8-sig")[:2500] if (d / "research.md").is_file() else ""
+    from .extras import research_for_prompts
+
+    research = research_for_prompts(job)  # never a line the research marked (unverified)
     gapj = json.loads((d / "gap.json").read_text(encoding="utf-8")) if (d / "gap.json").is_file() else {}
     # the gap check is a private judgement (it weighs pay against the floor): only its items that name no floor go in
     gapj = {k: [x for x in v if not leaks(str(x))] if isinstance(v := gapj.get(k), list) else (None if leaks(str(v or "")) else v)
@@ -601,7 +632,9 @@ def merge_into_profile(uploaded: str, provider: str | None = None, current: str 
     """Fold an uploaded resume into the master profile structure without losing anything from either.
     `current` is the editor text (unsaved edits included); defaults to the file on disk."""
     if not current:
-        current = PROFILE.read_text(encoding="utf-8-sig") if PROFILE.is_file() else PROFILE_TEMPLATE
+        from .util import read_shared
+
+        current = read_shared(PROFILE, "utf-8-sig") or PROFILE_TEMPLATE
     return ai.ask(
         f"""Merge the UPLOADED RESUME into the MASTER PROFILE below and return the complete merged profile in Markdown using
 exactly the master profile's section structure (Contact, Summary, Skills, Experience, Projects, Education,

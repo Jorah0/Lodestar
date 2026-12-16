@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import __version__, db, settings
 from .config import HOME
+from .util import NO_WINDOW
 
 ROOT = Path(__file__).resolve().parent.parent  # the install: a git checkout for install.ps1 / editable installs
 LOG = HOME / "update-log.jsonl"
@@ -98,7 +99,8 @@ def _others() -> str | None:
             continue
         if _alive(pid, since):
             return (f"another Lodestar process is running (pid {pid}: the app, the desktop window or the loop); "
-                    "update from that window, or close it first")
+                    "update from that window, or end it first (Setup > Updates > Quit Lodestar; closing the window only "
+                    "minimizes it)")
         f.unlink(missing_ok=True)  # ended without unregistering (killed, os._exit)
     return None
 
@@ -130,7 +132,7 @@ def _git(repo: Path, *args, timeout: int = 120) -> str:
     env = os.environ | {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     try:
         r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout, env=env,
-                           encoding="utf-8", errors="replace")
+                           encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
     except FileNotFoundError:
         raise SystemExit("git is not installed or not on PATH") from None
     except subprocess.TimeoutExpired:
@@ -199,6 +201,8 @@ def busy(include_update: bool = False) -> str | None:
     """Why an update (or, with include_update, a Restart) must wait: a mail scan (util.run_lock files), an Inbox send
     claimed and running, or a background action of this process (web TASKS). apply() leaves include_update off: it
     holds the update lock itself. None when nothing is in flight."""
+    from .util import lock_abandoned
+
     if include_update and (why := updating()):
         return why
     for lock in HOME.glob(".*.lock"):
@@ -207,7 +211,7 @@ def busy(include_update: bool = False) -> str | None:
             fresh = time.time() - lock.stat().st_mtime < 1800  # run_lock's own stale limit
         except FileNotFoundError:
             continue
-        if fresh and name != "update":
+        if fresh and name != "update" and not lock_abandoned(lock):
             return f"another {name} run is in progress"
     if db.list_pending("running"):
         return "an Inbox action is being sent"
@@ -298,7 +302,7 @@ def check(repo: Path = ROOT, record: bool = True) -> dict:
 def _kill_tree(p: subprocess.Popen) -> None:
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=60)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=60, creationflags=NO_WINDOW)
         else:
             os.killpg(p.pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
@@ -313,7 +317,8 @@ def _kill_tree(p: subprocess.Popen) -> None:
 def _proc(cmd: list, cwd: Path, timeout: int, env: dict | None = None) -> tuple[int, str, str]:
     """(exit code, stdout, stderr). Output goes to temp files, not pipes, so a helper process a test leaves running
     cannot hold the wait open; on a timeout the whole process tree is killed."""
-    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    group = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | NO_WINDOW} if os.name == "nt"
+             else {"start_new_session": True})  # no console window behind the desktop app (git, the gate, headless Edge)
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         p = subprocess.Popen(cmd, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env, **group)
         try:
@@ -338,18 +343,28 @@ def _run(cmd: list, cwd: Path, timeout: int, env: dict | None = None) -> str:
 
 def _pip(repo: Path) -> None:
     """pyproject.toml changed: reinstall the checkout in this interpreter (dependencies and the lodestar command)."""
-    _run([sys.executable, "-m", "pip", "install", "--quiet", "-e", str(repo)], repo, 900)
+    _run([sys.executable, "-m", "pip", "install", "--quiet", "--prefer-binary", "-e", str(repo)], repo, 900)
 
 
 def _gate(repo: Path) -> None:
     """The new code must pass its own offline unit suite (on a throwaway data folder, never yours) and `lodestar
     doctor` must run to its verdict. Raises SystemExit with the failure."""
-    env = os.environ | {"PYTHONDONTWRITEBYTECODE": "1"}  # no __pycache__ left behind to make the tree look dirty
-    if (repo / "tests").is_dir():
-        with tempfile.TemporaryDirectory(prefix="lodestar-update-gate-", ignore_cleanup_errors=True) as home:
-            _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], repo, GATE_TIMEOUT,
-                 env | {"LODESTAR_HOME": home, "LODESTAR_VAULT_SERVICE": ""})  # "": the temp home's own keyring namespace
-    _, out, err = _proc([sys.executable, "-m", "lodestar", "doctor"], repo, 300, env)
+    import re
+
+    # code not yet trusted: no secret-named variables from this process, and (below) never your data folder or keyring
+    SECRET = re.compile(r"KEY|TOKEN|SECRET|PASS|PWD|CREDENTIAL|AUTH|COOKIE", re.I)
+    env = {k: v for k, v in os.environ.items() if not SECRET.search(k)}
+    if (repo / ".env").is_file():  # the child's config loads it with setdefault: a blank value set here wins
+        for line in (repo / ".env").read_text(encoding="utf-8", errors="replace").splitlines():
+            k, eq, _ = line.partition("=")
+            if eq and SECRET.search(k) and not k.strip().startswith("#"):
+                env[k.strip()] = ""
+    env |= {"PYTHONDONTWRITEBYTECODE": "1"}  # no __pycache__ left behind to make the tree look dirty
+    with tempfile.TemporaryDirectory(prefix="lodestar-update-gate-", ignore_cleanup_errors=True) as home:
+        env |= {"LODESTAR_HOME": home, "LODESTAR_VAULT_SERVICE": ""}  # "": the temp home's own keyring namespace
+        if (repo / "tests").is_dir():
+            _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], repo, GATE_TIMEOUT, env)
+        _, out, err = _proc([sys.executable, "-m", "lodestar", "doctor"], repo, 300, env)
     last = (out.strip().splitlines() or [""])[-1]
     if last not in ("all good", "usable; see WARN lines", "something is broken; see FAIL lines"):  # it crashed
         raise SystemExit(f"lodestar doctor did not finish: {(err.strip().splitlines() or [last])[-1][:300]}")

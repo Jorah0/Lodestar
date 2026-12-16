@@ -28,6 +28,11 @@ PROFILE_WITH_FLOOR = ("# Jane Doe\njane@example.com\n## Skills\nPython, SQL\n## 
 TODAY = date.today()
 
 
+def setUpModule():  # again as its tests start: a run that passes midnight imported it yesterday
+    global TODAY
+    TODAY = date.today()
+
+
 def ts(d: date) -> str:  # noon UTC: the same local calendar day in any timezone within +-11 h
     return f"{d.isoformat()} 12:00:00"
 

@@ -15,13 +15,13 @@ secret that signs every /api/ext/* request. Stdlib only.
 import hashlib
 import hmac
 import json
-import os
 import re
 import secrets
 import threading
 import time
 from datetime import datetime
 
+from . import util
 from .config import HOME
 
 ORIGIN_RE = re.compile(r"chrome-extension://[a-p]{32}")  # ponytail: + moz-extension://<uuid> when Firefox lands
@@ -62,13 +62,13 @@ def pair(code, origin, label) -> dict:
             if _CODE["tries"] >= MAX_TRIES:
                 _CODE["code"] = None
             raise SystemExit(BAD_CODE)
-        _CODE["code"] = None  # single use
+        d = _load(strict=True)
         at = datetime.now().isoformat(timespec="seconds")
         entry = {"id": secrets.token_hex(4), "origin": origin, "label": " ".join(str(label or "").split())[:LABEL_MAX] or "Browser",
                  "secret": secrets.token_urlsafe(32), "paired_at": at, "last_used": at}
-        d = _load()
         d["paired"].append(entry)
         _save(d)
+        _CODE["code"] = None  # single use: only once it is really saved (_LOCK is held throughout)
     return {"id": entry["id"], "secret": entry["secret"]}
 
 
@@ -89,12 +89,15 @@ def verify(header, origin, method: str, port: int, path: str, body: bytes) -> st
         return None
     if now() - _TOUCHED.get(eid, 0) > 60:  # last_used for Setup's list, at most one write a minute
         _TOUCHED[eid] = now()
-        with _LOCK:
-            d = _load()
-            for x in d["paired"]:
-                if x["id"] == eid:
-                    x["last_used"] = datetime.now().isoformat(timespec="seconds")
-            _save(d)
+        try:
+            with _LOCK:
+                d = _load(strict=True)
+                for x in d["paired"]:
+                    if x["id"] == eid:
+                        x["last_used"] = datetime.now().isoformat(timespec="seconds")
+                _save(d)
+        except OSError:  # bookkeeping: a busy file skips this minute's note, the request goes on
+            pass
     return eid
 
 
@@ -113,27 +116,13 @@ def paired() -> list[dict]:
 
 def revoke(eid) -> bool:
     with _LOCK:
-        d = _load()
+        d = _load(strict=True)
         keep = [x for x in d["paired"] if x["id"] != str(eid)]
         if len(keep) == len(d["paired"]):
             return False
         _save({"paired": keep})
     return True
 
-
-LINKEDIN = ("Lodestar does not capture or fill on LinkedIn: its User Agreement bans browser add-ons that scrape or "
-            "copy it. Open the job on the company's own careers page instead.")
-
-
-def linkedin(url) -> bool:
-    """A linkedin.com page (any subdomain): the extension never captures or fills there."""
-    from urllib.parse import urlparse
-
-    try:
-        host = (urlparse(str(url or "")).hostname or "").lower().rstrip(".")
-    except ValueError:
-        return False
-    return host == "linkedin.com" or host.endswith(".linkedin.com")
 
 
 def bookmarklets_on() -> bool:
@@ -144,25 +133,20 @@ def bookmarklets_on() -> bool:
     return v == "on" or (v not in ("on", "off") and not _load()["paired"])
 
 
-def _load() -> dict:
+def _load(strict: bool = False) -> dict:
+    """strict: for a caller that saves the result again; a file that stays unreadable is raised, never read as empty."""
     try:
-        d = json.loads(PATH.read_text(encoding="utf-8"))
+        d = json.loads(util.read_shared(PATH) or "{}")
         rows = [x for x in d["paired"] if isinstance(x, dict) and all(isinstance(x.get(k), str) and x.get(k)
                                                                          for k in ("id", "origin", "secret"))]
         return {"paired": rows}
-    except (OSError, ValueError, KeyError, TypeError):  # missing or corrupt: no pairings (fail closed)
+    except OSError:
+        if strict:
+            raise
+        return {"paired": []}
+    except (ValueError, KeyError, TypeError):  # missing or corrupt: no pairings (fail closed)
         return {"paired": []}
 
 
 def _save(d: dict) -> None:
-    tmp = PATH.with_name(PATH.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # owner-only on POSIX (Windows: the profile ACL)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(d, fh, indent=1)
-    for i in range(40):  # Windows refuses the rename while another thread reads the file at this instant
-        try:
-            return os.replace(tmp, PATH)
-        except PermissionError:
-            if i == 39:
-                raise
-            time.sleep(0.025)
+    util.write_atomic(PATH, json.dumps(d, indent=1), private=True)  # owner-only, with the Windows retry

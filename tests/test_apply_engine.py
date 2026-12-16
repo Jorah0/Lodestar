@@ -86,6 +86,18 @@ class FakeTab:
     def blocker(self):
         return "code" if self.code else self.page().get("blocker")
 
+    def solved(self):
+        return self.page().get("blocker") != "captcha"
+
+    def captcha(self):
+        return None  # the test fakes have no real widget: the solver is unavailable → the old handoff
+
+    def captcha_do(self, kind, answer):
+        pass
+
+    def captcha_solved(self):
+        return self.page().get("blocker") != "captcha"
+
     def errors(self):
         if self.page().get("errors_once") and self.n not in self.errored:
             self.errored.add(self.n)
@@ -99,11 +111,14 @@ class FakeTab:
         return bool(self.page().get("applied"))
 
     def button(self, kind):
-        return {"b": 0, "frame": 0, "text": "Submit application" if kind == "submit" else "Next"} if self.page().get(kind) else None
+        text = {"submit": "Submit application", "next": "Next", "start": "Easy Apply"}[kind]
+        return {"b": 0, "frame": 0, "text": text} if self.page().get(kind) else None
 
     def click(self, b):
         self.clicks.append(b["text"])
-        if b["text"] == "Next":
+        if b["text"] == "Easy Apply":  # a board's posting page: the button opens its application form
+            self.n += 1
+        elif b["text"] == "Next":
             if self.page().get("errors_once") and self.n not in self.errored:
                 return
             if (off := self.page().get("offsite")) and not self.offsite and off not in self.hosts:
@@ -246,6 +261,34 @@ class Policy(Base):
         self.assertIn("paste the employer's application link", str(e.exception))
         self.assertEqual(apply_agent.resolve_url(db.get_job(self.job()))[1], "the posting link")
 
+    def test_apply_on_boards_opens_the_five_boards_to_the_agent_only(self):
+        self.assertIs(settings.PREFS["apply_on_boards"], False)  # the shipped default: the boards stay closed
+        jid = self.job(url="https://www.linkedin.com/jobs/view/77")
+        settings.set_pref("apply_on_boards", False)
+        self.assertEqual(apply_agent.blocked("www.linkedin.com"), "LinkedIn")
+        self.assertIn("error", apply_agent.enqueue([jid], "stop", start=False)[0])
+        settings.set_pref("apply_on_boards", True)
+        settings.set_tool("captcha_solver", enabled=True)  # Lodestar never solves a board's CAPTCHA: boards stay closed
+        self.assertEqual(apply_agent.blocked("www.linkedin.com"), "LinkedIn")
+        self.assertIn("CAPTCHA auto-solver", apply_agent.enqueue([jid], "stop", start=False)[0].get("error", ""))
+        settings.set_tool("captcha_solver", enabled=False)
+        self.assertIsNone(apply_agent.blocked("www.linkedin.com"))
+        self.assertEqual(apply_agent.forbidden("www.linkedin.com"), "LinkedIn")  # pacing / accounts / finder still see it
+        d, f, li = apply_ats.decide, apply_agent.forbidden, "https://www.linkedin.com/jobs/view/77"
+        self.assertEqual(d(li, True, ["www.linkedin.com"], False, f, boards=True), "ok")  # the board run's own tab
+        self.assertEqual(d(li, True, [HOST], False, f, boards=True), "forbidden")  # any other run (or account window)
+        self.assertEqual(d(li, False, (), False, f, boards=True), "forbidden")  # a popup
+        self.assertEqual(d(li, True, ["www.linkedin.com"], False, f), "forbidden")  # a browser opened with boards off
+        self.assertEqual(apply_agent.site_key("https://uk.linkedin.com/jobs/view/1"), apply_agent.site_key(li))
+        self.assertEqual(apply_agent.resolve_url(db.get_job(jid)), ("https://www.linkedin.com/jobs/view/77", "the posting link"))
+        self.assertIn("smartapply.indeed.com", apply_ats.hosts_for("https://www.indeed.com/viewjob?jk=1"))
+        r = apply_agent.enqueue([jid], "stop", start=False)[0]
+        self.assertIn("run_id", r, r)
+        self.assertEqual(db.get_run(r["run_id"])["hosts"], ["www.linkedin.com"])
+        with patched(apply_agent.pacing, check=lambda u: "LinkedIn: 10 of 10 today"):  # the board's own caps still hold
+            r = apply_agent.enqueue([self.job(company="Initech", url="https://www.linkedin.com/jobs/view/78")], "stop", start=False)[0]
+        self.assertIn("10 of 10", r.get("error", ""))
+
     def test_effective_mode_and_every_auto_gate(self):
         jid = self.job()
         job = db.get_job(jid)
@@ -367,6 +410,21 @@ class Runs(Base):
         self.assertTrue((ev / "plan.json").is_file() and (ev / "summary.md").is_file() and (ev / "confirmation.txt").is_file())
         self.assertIn("you clicked Submit", (ev / "summary.md").read_text(encoding="utf-8"))
         self.assertEqual(db.get_job(jid)["status"], "saved")  # stop mode changes no status: Mark applied is yours
+
+    def test_a_board_run_presses_easy_apply_once_then_fills_the_form(self):
+        settings.set_pref("apply_on_boards", True)
+        settings.set_tool("captcha_solver", enabled=False)
+        jid = self.job(company="Hooli", url="https://www.linkedin.com/jobs/view/91")
+        model = {"pages": [{"fields": [F(9, "Search by title, skill, or company")], "start": True},  # the posting page
+                           {"fields": BASIC, "submit": True, "start": True}],  # the form (the button stays behind it)
+                 "hook": lambda t: setattr(t, "submitted", True) if db.live_runs() and db.live_runs()[0]["state"] == "ready" else None}
+        b, (run,) = self.drive(model, [jid], "stop")
+        tab = b.tabs[0]
+        self.assertEqual(tab.clicks, ["Easy Apply"])  # pressed once; Submit stays yours in stop mode
+        self.assertEqual(run["state"], "by_user")
+        self.assertTrue(run["answers"].get("_opened"))  # kept in the run: a resumed run (_watch) never presses it again
+        self.assertIn("Email", {w[1] for w in tab.writes})
+        self.assertNotIn("Search by title, skill, or company", {w[1] for w in tab.writes})
 
     def review(self, model, jid, approve=True):
         settings.set_tool("apply_agent", enabled=True, auto=False)
@@ -613,6 +671,29 @@ class Runs(Base):
 
 
 class Surfaces(Base):
+    def test_visible_captcha_widgets_are_handed_to_you(self):
+        """The browser detects challenge widgets; the agent only performs the existing human handoff."""
+        self.assertIn('recaptcha/api2/anchor', apply_ats.CHALLENGE)
+        self.assertIn('hcaptcha.com', apply_ats.CHALLENGE)
+        self.assertIn('challenges.cloudflare.com', apply_ats.CHALLENGE)
+        self.assertIn('arkoselabs.com', apply_ats.CHALLENGE)
+
+        class Challenge:
+            def is_visible(self):
+                return True
+
+            def bounding_box(self):
+                return {"width": 320, "height": 80}
+
+        class Locator:
+            def all(self):
+                return [Challenge()]
+
+        tab = apply_ats.Tab.__new__(apply_ats.Tab)
+        tab.page = type("P", (), {"locator": lambda s, selector: Locator()})()
+        tab._allowed_frames = lambda: []
+        self.assertEqual(tab.blocker(), "captcha")
+
     def test_no_evasion_and_no_password_path(self):
         for f in ("apply_agent.py", "apply_ats.py"):
             src = (Path(apply_agent.__file__).parent / f).read_text(encoding="utf-8")
@@ -688,7 +769,8 @@ class Surfaces(Base):
                      ("GET", "/api/apply/1/shot/page-01.png")):
             self.assertEqual(call(m, p, {} if m == "POST" else None, token=False)[0], 403, p)
         jid = self.job(company="Route Co")
-        with patched(apply_agent, _ensure_worker=lambda: None):
+        # never the real install: without Playwright, Start would pip install it into whoever runs the tests
+        with patched(apply_agent, _ensure_worker=lambda: None, install_playwright=lambda: None):
             st, body = call("POST", "/api/apply/start", {"ids": [jid, 999999], "mode": "stop"})
         out = json.loads(body)
         self.assertEqual((st, len(out["runs"]), out["refused"][0]["job_id"]), (200, 1, 999999))

@@ -4,13 +4,14 @@ in flight) and desktop.relaunch. Throwaway repos from test_pass16_update.Base; t
 runs the real one)."""
 import http.client
 import json
+import os
 import sys
 import time
 import unittest
 
 from test_pass16_update import Base, patched
 
-from lodestar import cli, connections, desktop, updater, web
+from lodestar import cli, connections, deps, desktop, updater, web
 from lodestar.config import HOME
 
 
@@ -99,7 +100,7 @@ class Routes(Base):
         web.RESTART = lambda: calls.append(1)
         self.assertTrue(self.req("GET", "/api/update/status")[1]["restart"])
         lock = HOME / ".email.lock"
-        lock.write_text("1", encoding="utf-8")
+        lock.write_text(str(os.getpid()), encoding="utf-8")  # a live holder (a dead one's lock is taken over)
         try:
             code, r = self.req("POST", "/api/update/restart", {})
         finally:
@@ -160,12 +161,13 @@ class Relaunch(unittest.TestCase):
 
     def test_lodestar_desktop_offers_restart(self):
         seen = []
-        a = cli.build().parse_args(["desktop", "--no-loop"])
+        a = cli.build().parse_args(["desktop", "--no-loop", "--minimized"])  # --minimized: what start_on_boot runs
         srv = type("Srv", (), {"shutdown": lambda self: None})()  # no real server: nothing to leave open
-        with patched(desktop, open_window=lambda port: seen.append(web.RESTART)), \
-                patched(connections, start_checks=lambda: None), patched(web, RESTART=None, start_server=lambda port: srv):
+        with patched(desktop, open_window=lambda port, minimized=False: seen.append((web.RESTART, web.QUIT, minimized))), \
+                patched(connections, start_checks=lambda: None), patched(deps, missing=lambda extra=None: []), \
+                patched(web, RESTART=None, QUIT=None, start_server=lambda port: srv):
             cli.cmd_desktop(a)
-        self.assertEqual(seen, [desktop.relaunch])
+        self.assertEqual(seen, [(desktop.relaunch, desktop.quit, True)])
 
 
 if __name__ == "__main__":

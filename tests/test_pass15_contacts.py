@@ -374,7 +374,7 @@ class Routes(unittest.TestCase):
             self.assertEqual(t["result"]["added"], 1, t)
             ids += [x["id"] for x in contacts.rows("zz top")]
             self.assertEqual(call(f"/api/contacts/{ids[0]}/delete", {})[0], 200)
-            self.assertEqual(call(f"/api/contacts/{ids[0]}")[0], 500)
+            self.assertEqual(call(f"/api/contacts/{ids[0]}")[0], 400)
             c.close()
         finally:
             srv.shutdown()

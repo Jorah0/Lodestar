@@ -12,8 +12,17 @@ pairing, what Fill sends and the EEO / desired-salary conventions.
 - **Fill this form** posts the labels of the form's questions to `POST /api/ext/autofill` and fills the empty fields
   it can classify with what comes back. It never clicks, submits, navigates or ticks a checkbox; radios, dropdown
   widgets, files and dates are listed as "needs you".
-- **Never on LinkedIn**: its User Agreement (section 8.2) bans browser plugins and add-ons that scrape or copy its
-  site. The extension does nothing there and the server refuses LinkedIn URLs on the extension routes.
+- **LinkedIn**: the popup's buttons stay off on LinkedIn pages. Its User Agreement (section 8.2) bans browser
+  plugins and add-ons that scrape or copy its site, which is also why the background scan below is off by default.
+- **Background scan** (opt-in: Setup > Preferences > *Background board scan (extension)*): every half hour the
+  extension asks Lodestar (`POST /api/ext/scan`) which search pages are due: your saved searches (Jobs tab > save as a
+  watch) on LinkedIn, Indeed, Glassdoor, ZipRecruiter and SimplyHired, each site at most once per
+  *Background scan every (hours)* (default 24, at least 12). It opens each page in a minimized window of your browser, with your own sign-ins,
+  reads the job cards it shows (title, company, place, link), closes the window and sends them to
+  `POST /api/ext/listings`. They appear under **All jobs**, tagged `<Site> (extension)`. It never clicks, types, signs
+  in or solves a CAPTCHA: a sign-in or check page makes Lodestar leave that site alone for a day and tell you once.
+  Lodestar itself still never contacts these sites. This goes against those sites' terms; your accounts carry the
+  risk: keep the interval long (a day or more).
 - **Credential**: pairing returns a per-browser secret once; every later request carries
   `X-Lodestar-Ext: <id>.<unix ts>.<hex HMAC-SHA256(secret, "<ts>\n<METHOD>\n<port>\n<path>\n" + body)>` from the
   Origin that paired (`chrome-extension://<id>`), within 120 seconds. `<port>` is the port the popup dialled; the
