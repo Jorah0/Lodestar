@@ -40,6 +40,16 @@ Taleo) runs in stop mode only. Bulk and the pipeline's Apply step use your defau
   names (Playwright's route does not see a server redirect's next hop), and a post-navigation check ends the run.
   Such a job needs the employer's own application link (Application link / `jobs set ID apply_url=...`). When it has
   none, queueing it looks for the posting first (Finding the posting, below).
+- **Unless you allow the boards**: Setup > Preferences > *Apply agent: apply on LinkedIn, Indeed and the other big
+  boards* (`apply_on_boards`, off by default) lifts those three layers for the agent. A board job then runs on its own
+  posting link: the agent presses **Easy Apply** / **Apply now** once and fills the board's form like any other
+  (Indeed Apply's form host, smartapply.indeed.com, is allowed with the posting). Sign in to each board once in the
+  agent's sign-in window (Lodestar never signs in or creates accounts there for you). Each board's daily and weekly
+  caps (Accounts > Job sites) refuse a run at queue time. The boards stay closed while the CAPTCHA auto-solver (Setup >
+  Tools) is on: Lodestar never solves a CAPTCHA on these sites, so a check there is yours in the agent window. Only the
+  board run's own tab may load the board: another run, a popup or the account window is still refused. With
+  `autopilot_apply` on as well, Autopilot queues board jobs too (stop mode: you press Submit). This is against those
+  sites' terms: your accounts carry the risk.
 - A run loads only its exact hosts: the application link's host (plus the other Greenhouse board host). When a page
   wants another host the run asks you: **Continue here** allows that exact host for this run; Stop ends it.
 - Service workers are blocked in the agent's browser (a route never sees what a worker intercepts).

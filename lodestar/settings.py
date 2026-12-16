@@ -113,7 +113,6 @@ PREFS = {
     "market_pay": False,
     # background board scan through the paired extension (extscan.py): off = it never opens a job site
     "ext_scan": False,
-    "ext_scan_hours": 24,  # a day per site by default; never under 12 (boards flag frequent readers)
     # fit score (fit.py): private, read only by the deterministic score on this machine
     "fit_weights": {},  # part=number overrides of data/fit.json (skills, role, experience, location, pay, ai); 0 = off
     "work_authorization": "",  # needs_sponsorship: a posting that says 'no sponsorship' is blocked
@@ -130,6 +129,7 @@ PREFS = {
     "apply_agent_min_fit": 80,
     "apply_agent_auto_ats": "",  # comma list of ATS names auto may submit on; ships with none
     "apply_agent_eeo": False,
+    "apply_on_boards": False,  # the apply agent may open LinkedIn / Indeed / Glassdoor / ZipRecruiter / SimplyHired
     "accounts_auto_create": False,  # the agent ticks a sign-up's terms box and presses Create (accounts._finish)
     # pass 57: the CAPTCHA auto-solver and the auto sign-on (captcha.py, signon.py)
     "captcha_model": "",  # the vision model to name for solving (empty: the provider's vision model, Ollama first)
@@ -207,7 +207,6 @@ PREF_HELP = {  # Tools > Preferences: a plain label and one line of help per key
                  "searches on LinkedIn, Indeed, Glassdoor, ZipRecruiter and SimplyHired in your browser and saves the "
                  "job cards to All jobs (read only; a sign-in or CAPTCHA page rests that site a day). Against those "
                  "sites' terms: your accounts carry the risk"),
-    "ext_scan_hours": ("Background scan every (hours)", "how often each site is read (12-168; default 24: longer is safer for your accounts)"),
     "market_pay": ("Market pay (BLS)", "public BLS wage percentiles for each job's occupation and area; sends only "
                    "occupation and area codes to api.bls.gov (25 queries a day, 500 with a free BLS_API_KEY)"),
     "fit_weights": ("Fit weights", "part=number, e.g. skills=40 (0 turns a part off; 'reset' = the defaults): skills, role, "
@@ -232,6 +231,11 @@ PREF_HELP = {  # Tools > Preferences: a plain label and one line of help per key
     "apply_agent_auto_ats": ("Apply agent: sites for auto", "comma list of application systems auto may submit on "
                              "(greenhouse, lever, ashby, ...); empty: none"),
     "apply_agent_eeo": ("Apply agent: include EEO answers", "type your saved EEO answers into forms by default"),
+    "apply_on_boards": ("Apply agent: apply on LinkedIn, Indeed and the other big boards", "on: the agent opens a "
+                        "job on LinkedIn, Indeed, Glassdoor, ZipRecruiter or SimplyHired, presses Easy Apply / Apply now "
+                        "and fills the board's own form (sign in once in the agent's sign-in window; each site's daily "
+                        "and weekly caps still hold; needs the CAPTCHA auto-solver off: Lodestar never solves a board's "
+                        "CAPTCHA). Against those sites' terms: your accounts carry the risk"),
     "accounts_auto_create": ("Site accounts: finish sign-ups for me", "the agent ticks only a sign-up's terms / privacy "
                               "box (never marketing), presses Create and uses that site's emailed code or link; "
                               "a CAPTCHA on the way is auto-cleared within the solver's caps (else yours)"),
@@ -258,7 +262,7 @@ RANGES = {"followup_days": (1, 90), "auto_track_min_score": (0, 100), "weekly_ta
           "autopilot_ai_per_cycle": (0, 500), "autopilot_ai_per_day": (0, 500), "autopilot_jobs_per_cycle": (0, 50),
           "years_experience": (0, 60), "auto_track_daily_max": (0, 100),
            "apply_agent_daily_cap": (0, 25), "ai_crosscheck_rounds": (0, 3), "apply_agent_site_daily_cap": (0, 25), "autopilot_apply_daily": (0, 25), "apply_agent_min_fit": (0, 100),
-           "captcha_daily_max": (0, 100), "captcha_max_attempts": (1, 5), "login_max_failures": (1, 5), "ext_scan_hours": (12, 168)}  # whole-number prefs: a negative followup_days would nudge every job each cycle
+           "captcha_daily_max": (0, 100), "captcha_max_attempts": (1, 5), "login_max_failures": (1, 5)}  # whole-number prefs: a negative followup_days would nudge every job each cycle
 GOALS = ("contacts", "tailored_applications", "mock_sessions", "applications")  # quality first, raw volume last
 
 
@@ -308,7 +312,8 @@ def load() -> dict:
         data = {}
     tools = {n: {"enabled": e, "auto": a} | data.get("tools", {}).get(n, {}) for n, (_, e, a) in TOOLS.items()}
     # a copy: set_model() fills prefs["models"] in place, and that must never be the shared default dict
-    return {"tools": tools, "prefs": copy.deepcopy(PREFS) | data.get("prefs", {})}
+    prefs = {k: v for k, v in data.get("prefs", {}).items() if k != "ext_scan_hours"}  # retired: a random scan gap now
+    return {"tools": tools, "prefs": copy.deepcopy(PREFS) | prefs}
 
 
 def save(data: dict) -> None:

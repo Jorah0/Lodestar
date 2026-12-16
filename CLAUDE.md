@@ -29,12 +29,12 @@
 ## Project notes
 
 - **Product**: Lodestar. Package `lodestar/`; `jobbot` is a legacy script alias in `pyproject.toml`.
-- **Tests**: `.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"` (1525 tests). pytest is not installed in the venv. Tests share one temp `LODESTAR_HOME` and module state: a test that monkeypatches a module attribute must restore it in `finally`.
+- **Tests**: `.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"` (1527 tests). pytest is not installed in the venv. Tests share one temp `LODESTAR_HOME` and module state: a test that monkeypatches a module attribute must restore it in `finally`.
 - **Test matrix** (`docs/TESTS.md`): one row per feature with its unit/integration and E2E tests by exact name
   (`module.Class.test_name`). Every new feature adds a TESTS.md row + a unit test + an E2E test when it has UI;
   `tests/test_feature_matrix.py` fails on a row with no test, an unknown name, a browser test in the unit column, a
   test named in no row, a dropped row or Planned ID (pinned in the guard), or a stale test count above (update it when you add tests). Coverage (informative): see TESTS.md > Coverage.
-- **Browser tests**: `.venv\Scripts\python.exe -m unittest discover -s tests/e2e -p "e2e_*.py"` (295 tests; needs `pip install -e .[e2e]`; skips without Playwright or a browser). `tests/e2e/harness.py` `E2ETestCase`: per class a temp `LODESTAR_HOME` (module-level paths rebound), fictional seed via the app's write paths (`cls.ids`), fakes for AI (`ai_text`/`ai_json`), IMAP/SMTP, OAuth/urlopen, `util.fetch` (`FETCH`), keyring, toasts, `webbrowser`; real server on a free port; per test a fresh page with a console-error guard. Installed Edge by default; `LODESTAR_E2E_BROWSER=chromium` (CI), `LODESTAR_E2E_HEADED=1` to watch. Failures leave a screenshot + HTML in `tests/e2e/_artifacts/`. Never run `playwright install` locally. Wait with `idle()` (fetch-hook count), never sleeps or `networkidle` alone; drag with `Board.drag` (HTML5 events on the exact elements; a mouse drag picks up the wrong card when `<main>` scrolls). `FakeMail.FAIL` makes logins raise (refused/dropped mailbox).
+- **Browser tests**: `.venv\Scripts\python.exe -m unittest discover -s tests/e2e -p "e2e_*.py"` (296 tests; needs `pip install -e .[e2e]`; skips without Playwright or a browser). `tests/e2e/harness.py` `E2ETestCase`: per class a temp `LODESTAR_HOME` (module-level paths rebound), fictional seed via the app's write paths (`cls.ids`), fakes for AI (`ai_text`/`ai_json`), IMAP/SMTP, OAuth/urlopen, `util.fetch` (`FETCH`), keyring, toasts, `webbrowser`; real server on a free port; per test a fresh page with a console-error guard. Installed Edge by default; `LODESTAR_E2E_BROWSER=chromium` (CI), `LODESTAR_E2E_HEADED=1` to watch. Failures leave a screenshot + HTML in `tests/e2e/_artifacts/`. Never run `playwright install` locally. Wait with `idle()` (fetch-hook count), never sleeps or `networkidle` alone; drag with `Board.drag` (HTML5 events on the exact elements; a mouse drag picks up the wrong card when `<main>` scrolls). `FakeMail.FAIL` makes logins raise (refused/dropped mailbox).
 - **Profile**: prompts read `resume.candidate_text(limit)` (master + profile-bank facts, fitted by section), never `profile_text()[:N]`. Free-form helpers (coach, ideas, mock) pass `strict=False`. Anything an employer reads (resume, letters, mail, form answers) passes `private=False` so the salary floor stays out; drafts pass `drafts.screen` (a counter-offer's cited figures go in `cited=`, the only exemption), employer-facing answer reads use `employer=True` (private answers never leave). Writes to profile.md go through `profile.write_master()` (snapshot + atomic).
 - **Mail trust** (`email_monitor._match` / `_thread`): trusted = aligned DKIM/DMARC + a *strong* tie + agreement with the stored contact. Strong = stored contact, a thread our mail vouches for (it answered trusted mail or went to the stored contact; job not rejected/withdrawn), or the registrable domain of the job's posting URL on the company site. A domain that only *names* the company (`names_company`, any suffix) is weak: filed, never trusted. Mail about an untracked company is never trusted. Manual links (`link_mail`, Track as new job) and replies to them never make a sender trusted. Never loosen this.
 - **Drafts**: AI draft options/rewrites go through `drafts.py` (`options`, `rewrite`, `use`): one AI call, `screen()` (salary-floor guard) on every text, untrusted mail fenced, mail kinds proposed with review (`apply.mail_proposal(review=True)`), recipient from the server. A send_email proposal answering unverified mail is flagged `unverified` and loses `new_status` (`approvals.propose`).
@@ -136,7 +136,7 @@ PORT`, PORT = the server's own
 - **Background board scan** (`extscan.py`, extension `background.js` / `scan.js` / `api.js`): pref `ext_scan` (off by
   default; off = `/api/ext/scan` hands out nothing) lets the paired extension read the five boards' search pages for
   your saved `search:` watches in your own browser. The server decides what and when (`due`: each board at most once
-  per `ext_scan_hours`, default 24, floor 12 in RANGES and in `due`; `PER_SITE` searches); `ingest` keeps only https
+  per a random `SCAN_GAP` (7 h 38 m - 8 h 22 m) drawn per board at every read; `PER_SITE` searches); `ingest` keeps only https
   links whose registrable domain is the board's (`extscan.HOSTS`)
   and stores them through `web_monitor.annotate`. A sign-in wall or CAPTCHA rests the board `BACKOFF` (a day) with one
   notice, and the run skips that board's other pages: never sign in, solve, retry harder or add stealth. Its calls
@@ -205,7 +205,14 @@ PORT`, PORT = the server's own
 - **Apply agent** (`apply_agent.py`, `apply_ats.py`, pass 22; docs/APPLY_AGENT.md): Playwright only in the `apply` extra,
   imported inside `apply_ats.open_browser`. Never load linkedin / indeed / glassdoor / ziprecruiter / simplyhired
   (`apply_agent.forbidden`: route abort, `apply_ats.BLOCK_RULES` DNS block, post-navigation check; Playwright's route never
-  sees a server redirect's next hop). A run loads only its exact `hosts` (widened only by your Continue here). Page
+  sees a server redirect's next hop) unless pref `apply_on_boards` (off by default) is on and the `captcha_solver` tool is off (`apply_agent.boards_open`:
+  Lodestar never solves a board's CAPTCHA): the agent's own gates read `apply_agent.blocked` (queue, start, sign-in
+  window), and the browser (`boards=`) drops the DNS block and lets a board load only in that board run's own tab
+  (`apply_ats.decide`, `navigated`: other runs, popups and the account window stay guarded); it presses Easy Apply / Apply now
+  once per run (`_opened`) and `pacing.check` caps still refuse at queue time. Accounts, `apply_find`, pacing and
+  `web.page_apply_link` keep reading `forbidden` (no account is ever created or signed in on a board by Lodestar);
+  `site_key` counts a board once whatever its country host. With `autopilot_apply` on too, Autopilot queues board jobs
+  (stop mode: no ATS, so you press Submit). A run loads only its exact `hosts` (widened only by your Continue here). Page
   text is untrusted: safety rules run in `build_plan` on the label, writes only through `Tab.write` (planned items,
   allowed hosts, never a password field), clicks only `Tab.button` by text. Missing values are pipeline questions
   (`pipeline.ask(stage='apply')`), never guesses. Submissions: `approvals.propose('apply_agent', 'submit_application')`;
@@ -301,7 +308,8 @@ PORT`, PORT = the server's own
   on a saved job through `apply.answer(need_facts=True, propose=False)`, at most `extras.AI_FILL_MAX`, never
   never_ai / salary / EEO / private kinds, each through the floor guard. `ai.crosscheck` (pref `ai_crosscheck`, off;
   reviewers = council_providers minus the writer) runs inside `apply.answer`: bounded rounds, status agreed /
-  disagreed / unchecked. Lodestar still never signs in to, solves CAPTCHAs on, or applies on the five boards itself.
+  disagreed / unchecked. Lodestar never signs in to or solves CAPTCHAs on the five boards; the apply agent applies there only with pref
+  `apply_on_boards`.
 - **Local job model** (`jobmodel.py`, pass 46; docs/DEVELOPING.md): `lodestar-jobs` in Ollama, built from a general base
   with the employer-safe profile, Preferences via `redact_floor`, and `decisions()` as its MESSAGE history (Ollama replaces
   a model's SYSTEM when a request sends one; the history stays). About a quarter (`_held`, a hash of the id) is held out for `evaluate()`.
@@ -384,7 +392,7 @@ PORT`, PORT = the server's own
   them, so the posting check never visits them)
   (`apply_agent.forbidden` names the site) get daily + weekly caps (meta `pacing:caps`; `set_cap` validates). Usage
   = jobs moved to applied (stage_events) whose `apply_url` or `url` is on the site, today (local) and last 7 days.
-  The apply agent and every fetch still never touch these sites; the page only links to their own search (and, under More, to `MORE_SITES` in app.js: Google Jobs, Monster, Dice, Built In, Idealist, USAJOBS, each URL format checked live; links only, never fetched)
+  Every fetch still never touches these sites, and the apply agent only in a board run (`apply_on_boards`); the page only links to their own search (and, under More, to `MORE_SITES` in app.js: Google Jobs, Monster, Dice, Built In, Idealist, USAJOBS, each URL format checked live; links only, never fetched)
   (`siteSearchUrl`), and the extension saves / fills on your click. `pacing.site_queries` (pass 37) is the AI help:
   one `ask_json` over `_h_search` (candidate_text private=False + saved searches), output cleaned (clean_label, no
   links / markup, deduped, at most 6, boolean charset); never a site's page or the floor in the prompt.

@@ -22,6 +22,11 @@ ATS = {
     "workday": r"(?:^|\.)myworkday(?:jobs|site)?\.com$", "icims": r"(?:^|\.)icims\.com$", "taleo": r"(?:^|\.)taleo\.net$",
 }
 SIBLINGS = {"greenhouse": ("boards.greenhouse.io", "job-boards.greenhouse.io")}  # one board, two hosts
+# ponytail: Indeed Apply's form host; LinkedIn's Easy Apply is a dialog on the posting's own host. Any other hop asks you
+# (Continue here); add a board's form host here once a run shows it.
+BOARD_SIBLINGS = ((re.compile(r"(?:^|\.)indeed\.[a-z.]{2,12}$"), ("smartapply.indeed.com",)),)
+# A board's posting page (apply_on_boards): the button that opens its own application form, pressed once per run.
+START_RE = re.compile(r"^(?:easy apply|apply now|1-click apply|quick apply)\b", re.I)  # never "Apply on company site"
 NEXT_RE = re.compile(r"^(?:next|continue|save (?:and|&) continue|review(?: application)?)\b", re.I)
 SUBMIT_RE = re.compile(r"^(?:submit(?: (?:my |your )?application)?|send application|apply|apply now|finish)$", re.I)
 THIRD_PARTY_RE = re.compile(r"linkedin|indeed|glassdoor|ziprecruiter|google|facebook|apple|seek|autofill", re.I)
@@ -66,14 +71,15 @@ def hosts_for(url: str) -> list[str]:
     """A run's allowed main-frame hosts: the apply link's exact host, plus its ATS's sibling hosts. Never a registrable
     domain (no public suffix list: careers-acme.azurewebsites.net must not allow every *.azurewebsites.net)."""
     h = host(url)
-    return list(dict.fromkeys([h, *SIBLINGS.get(ats_of(h) or "", ())]))
+    return list(dict.fromkeys([h, *SIBLINGS.get(ats_of(h) or "", ()), *(x for rx, xs in BOARD_SIBLINGS if rx.search(h) for x in xs)]))
 
 
-def decide(url: str, app_main: bool, hosts, suspended: bool, forbidden) -> str:
+def decide(url: str, app_main: bool, hosts, suspended: bool, forbidden, boards: bool = False) -> str:
     """The guard's verdict for one navigation request: 'forbidden' (always aborted, in every page and frame, handoff
-    or not), 'offsite' (an application tab's main frame leaving the run's hosts: aborted, the run asks you), or 'ok'."""
+    or not), 'offsite' (an application tab's main frame leaving the run's hosts: aborted, the run asks you), or 'ok'.
+    boards (apply_agent.boards_open): a board is allowed only in an application tab whose run is on that very host."""
     h = host(url)
-    if forbidden(h):
+    if forbidden(h) and not (boards and app_main and h in hosts):
         return "forbidden"
     if app_main and not suspended and urlparse(url).scheme in ("http", "https") and h not in hosts:
         return "offsite"
@@ -321,8 +327,8 @@ class Tab:
         return out
 
     def button(self, kind: str) -> dict | None:
-        """The one visible 'next' or 'submit' button (by its text), or None (none, or more than one: ambiguous)."""
-        rx = NEXT_RE if kind == "next" else SUBMIT_RE
+        """The one visible 'next', 'submit' or 'start' button (by its text), or None (none, or more than one: ambiguous)."""
+        rx = {"next": NEXT_RE, "submit": SUBMIT_RE, "start": START_RE}[kind]
         hits = [b for b in self.buttons() if rx.search(b["text"]) and not THIRD_PARTY_RE.search(b["text"])]
         return hits[0] if len({b["text"].lower() for b in hits}) == 1 else None
 
@@ -382,8 +388,8 @@ class Tab:
 class Browser:
     """The agent's browser: one persistent context on the agent profile, the guard on every request it makes."""
 
-    def __init__(self, pw, context, forbidden):
-        self.pw, self.context, self.forbidden = pw, context, forbidden
+    def __init__(self, pw, context, forbidden, boards: bool = False):
+        self.pw, self.context, self.forbidden, self.boards = pw, context, forbidden, boards
         self.tabs = {}  # page -> Tab
         context.route("**/*", self._route)
         context.set_default_timeout(15_000)
@@ -399,7 +405,7 @@ class Browser:
             except Exception:
                 tab = None
             verdict = decide(request.url, tab is not None, tab.hosts if tab else (), bool(tab and tab.suspended),
-                             self.forbidden)
+                             self.forbidden, self.boards)
             if verdict == "ok":
                 return route.continue_()
             if tab:
@@ -422,7 +428,7 @@ class Browser:
         def navigated(frame):  # belt and braces: pushState and anything the route did not see
             if frame == page.main_frame:
                 h = host(frame.url)
-                if self.forbidden(h):
+                if self.forbidden(h) and not (self.boards and h in tab.hosts):
                     tab.forbidden_hit = h
                 elif h and not tab.suspended and h not in tab.hosts and urlparse(frame.url).scheme in ("http", "https"):
                     tab.offsite = (h, frame.url)
@@ -482,22 +488,26 @@ BLOCK_RULES = [f"MAP {p} ~NOTFOUND" for p in ("*linkedin.*", "*indeed.*", "*glas
                                               "lnkd.in", "*.lnkd.in")]
 
 
-def open_browser(profile_dir, forbidden, headless: bool = False, launch: dict | None = None, resolver=()) -> Browser:
+def open_browser(profile_dir, forbidden, headless: bool = False, launch: dict | None = None, resolver=(),
+                 boards: bool = False) -> Browser:
     """Launch the agent's browser on profile_dir (lazy Playwright import). Headful unless a test or dry run asks; slow_mo
     only so you can follow along. Service workers are blocked: a route never sees what a worker intercepts.
-    resolver: test-only extra host-resolver rules (MAP * 127.0.0.1 keeps fictional fixture hosts on this machine)."""
+    resolver: test-only extra host-resolver rules (MAP * 127.0.0.1 keeps fictional fixture hosts on this machine).
+    boards (apply_agent.boards_open): no DNS block, so a board run can load its board; the route and the post-navigation
+    check still refuse a board anywhere but that run's own tab (a server redirect's hop in a popup is then not caught)."""
     from playwright.sync_api import sync_playwright
 
     if launch is None:
         from .resume import _browser
 
         launch = channel_for(_browser())
+    rules = [*([] if boards else BLOCK_RULES), *resolver]
     pw = sync_playwright().start()
     try:
         ctx = pw.chromium.launch_persistent_context(
             str(profile_dir), headless=headless, slow_mo=0 if headless else 100, viewport=None if not headless else
             {"width": 1280, "height": 900}, accept_downloads=False, service_workers="block",
-            args=["--disable-sync", "--host-resolver-rules=" + ", ".join([*BLOCK_RULES, *resolver])], **launch)
+            args=["--disable-sync", *(["--host-resolver-rules=" + ", ".join(rules)] if rules else [])], **launch)
     except Exception as e:
         pw.stop()
         msg = str(e)
@@ -505,4 +515,4 @@ def open_browser(profile_dir, forbidden, headless: bool = False, launch: dict | 
             raise ProfileBusy("the agent's browser profile is in use: close the sign-in window (or another Lodestar "
                               "running the agent; on Windows also Edge's background processes on it) first") from None
         raise
-    return Browser(pw, ctx, forbidden)
+    return Browser(pw, ctx, forbidden, boards)

@@ -1,11 +1,13 @@
 """Background board scan through the paired browser extension: LinkedIn, Indeed, Glassdoor, ZipRecruiter, SimplyHired.
 
 Lodestar itself still never fetches these sites (apply_agent.forbidden, web_monitor.no_fetch). With pref `ext_scan` on,
-the extension's background worker asks `due()` every half hour for the search pages to read, opens each in your own
+the extension's background worker asks `due()` every half hour for the search pages to read (each board at most once
+per a random 7 h 38 m - 8 h 22 m, drawn afresh after every read), opens each in your own
 browser (your sign-ins), reads the visible job cards (extension/scan.js: read only, never a click) and hands them to
 `ingest()`, which stores them in All jobs. A sign-in wall or a CAPTCHA backs that board off for a day: the scan never
 signs in, never solves anything, never retries harder."""
 import json
+import random
 import threading
 import time
 from urllib.parse import urlencode, urlsplit
@@ -18,6 +20,7 @@ SITES = tuple(HOSTS)
 PER_SITE = 3  # search pages per board per run (your first saved searches)
 MAX_ROWS = 100
 BACKOFF = 24 * 3600  # a sign-in wall or CAPTCHA: that board rests a day
+SCAN_GAP = (7 * 3600 + 38 * 60, 8 * 3600 + 22 * 60)  # seconds between reads of one board, drawn per read: no fixed rhythm
 _LOCK = threading.RLock()  # two paired browsers, or a due() beside an ingest(): one meta read-modify-write at a time
 
 
@@ -69,22 +72,21 @@ def _searches() -> list[tuple[str, str]]:
 
 
 def due(now: float | None = None) -> dict:
-    """{urls: [{site, url}], note}: the search pages to read now. A board handed out is not due again for
-    `ext_scan_hours` (a lost run waits too: never a burst)."""
+    """{urls: [{site, url}], note}: the search pages to read now. A board handed out is not due again for a random
+    SCAN_GAP drawn at hand-out (a lost run waits too: never a burst)."""
     now = time.time() if now is None else now
     if not settings.pref("ext_scan"):
         return {"urls": [], "note": "Background scan is off (Setup > Preferences)."}
     searches = _searches()
     if not searches:
         return {"urls": [], "note": "Save a search as a watch (Jobs tab) for the scan to read."}
-    gap = max(12, int(settings.pref("ext_scan_hours") or 24)) * 3600  # an old or hand-edited value never goes under 12 h
     urls = []
     with _LOCK:
         for site in SITES:
             m = _meta(site)
-            if now < max(m.get("last", 0) + gap, m.get("rest_until", 0)):
+            if now < max(m.get("next", m.get("last", 0) + SCAN_GAP[0]), m.get("rest_until", 0)):  # older rows: last only
                 continue
-            _set(site, last=now)
+            _set(site, last=now, next=now + random.uniform(*SCAN_GAP))
             urls += [{"site": site, "url": search_url(site, q, loc)} for q, loc in searches]
     return {"urls": urls, "note": ""}
 

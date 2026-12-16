@@ -25,7 +25,7 @@ import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import apply_ats, db, log, pipeline, settings
+from . import apply_ats, db, log, pacing, pipeline, settings
 from .config import HOME
 
 MODES = ("stop", "review", "auto")
@@ -66,7 +66,23 @@ def forbidden(url_or_host) -> str | None:
     return SITES[m.group(1) or m.group(2)] if m else None
 
 
+def boards_open() -> bool:
+    """Pref apply_on_boards, and never while the CAPTCHA auto-solver tool is on: Lodestar never solves a board's CAPTCHA."""
+    return bool(settings.pref("apply_on_boards")) and not settings.enabled("captcha_solver")
+
+
+def blocked(url_or_host) -> str | None:
+    """forbidden() for the agent's own gates (queue, start, sign-in window): None for the five boards while
+    boards_open(). The browser lets a board through only in a board run's own tab (apply_ats.decide, boards=). Everything
+    else (accounts, the link finder, pacing, the capture's apply link) keeps reading forbidden()."""
+    site = forbidden(url_or_host)
+    return None if site and boards_open() else site
+
+
 def _forbidden_msg(site: str) -> str:
+    if settings.pref("apply_on_boards"):  # on, but the CAPTCHA auto-solver keeps the boards closed
+        return (f"{site}: turn off the CAPTCHA auto-solver (Setup > Tools) to apply here; Lodestar never solves a "
+                f"CAPTCHA on {site}, so a check there is yours to clear in the agent window")
     return (f"This job is on {site}, which does not allow bots. Open it in your own browser; if it has 'Apply on company "
             f"website', paste that link into Application link. Easy Apply-only jobs: apply on {site} yourself.")
 
@@ -113,12 +129,12 @@ def resolve_url(job) -> tuple[str, str]:
     application system. A forbidden site, or any other site without your link, is refused with what to do."""
     apply_url = job["apply_url"] if "apply_url" in job.keys() else None
     if apply_url:
-        if site := forbidden(apply_url):
+        if site := blocked(apply_url):
             raise SystemExit(_forbidden_msg(site))
         return apply_url, "your application link"
-    if site := forbidden(job["url"] or ""):
+    if site := blocked(job["url"] or ""):
         raise SystemExit(_forbidden_msg(site))
-    if job["url"] and apply_ats.ats_of(apply_ats.host(job["url"])) and job["url"].lower().startswith(("http://", "https://")):
+    if job["url"] and (apply_ats.ats_of(apply_ats.host(job["url"])) or forbidden(job["url"])) and job["url"].lower().startswith(("http://", "https://")):
         return job["url"], "the posting link"
     raise SystemExit(f"#{job['id']}: paste the employer's application link into Application link (jobs set {job['id']} "
                       "apply_url=...): Lodestar opens other sites only from a link you give it")
@@ -371,7 +387,7 @@ def site_key(url) -> str:
     """The site an application goes to, for the per-site daily limit: its application system (greenhouse, lever...),
     else the host without www (a company's own careers site)."""
     h = apply_ats.host(url)
-    return apply_ats.ats_of(h) or h.removeprefix("www.")
+    return forbidden(h) or apply_ats.ats_of(h) or h.removeprefix("www.")  # a board counts once, whatever its country host
 
 
 def _runs_today():
@@ -438,6 +454,8 @@ def enqueue(job_ids, mode: str | None = None, eeo: bool | None = None, start: bo
                                      f"{', '.join(hit['tried'][:6]) or 'nothing to read'})") from None
                 db.set_fields(jid, apply_url=hit["url"])
                 url, how, found = hit["url"], f"found via {hit['how']}: check it is this job", True
+            if forbidden(url) and (why := pacing.check(url)):  # a board's own daily / weekly caps (apply_on_boards)
+                raise SystemExit(why)
             site, cap = site_key(url), int(settings.pref("apply_agent_site_daily_cap"))
             if (n := _site_today(site)) >= cap:
                 raise SystemExit(f"{site}: {n} of {cap} applications started today, so this one waits for tomorrow "
@@ -568,8 +586,8 @@ def login_window(url: str | None = None) -> dict:
     u = http_only(url) if url else None
     if url and not u:
         raise SystemExit("the sign-in page must be an http(s) link")
-    if u and (site := forbidden(u)):
-        raise SystemExit(f"{site} is never opened on the agent's profile")
+    if u and (site := blocked(u)):
+        raise SystemExit(f"{site} is never opened on the agent's profile (Setup: Apply agent: apply on LinkedIn, Indeed...)")
     binary = _browser()
     if not binary:
         raise SystemExit("no Edge or Chrome found (set LODESTAR_BROWSER)")
@@ -780,7 +798,7 @@ def plan_hash(url: str, items: list[dict]) -> str:
 
 # ----------------------------------------------------------------------------- the worker
 def _driver(headless: bool = False):
-    return apply_ats.open_browser(PROFILE_DIR, forbidden, headless=headless)
+    return apply_ats.open_browser(PROFILE_DIR, forbidden, headless=headless, boards=boards_open())
 
 
 def _beat(done: threading.Event) -> None:
@@ -869,8 +887,8 @@ def _guarded(rid: int, tabs: dict, step) -> None:
 
 def _start(rid: int, browser, tabs: dict) -> None:
     run = db.get_run(rid)
-    if forbidden(run["url"]):  # checked at queue time; again before anything opens
-        raise _End("failed", _forbidden_msg(forbidden(run["url"])))
+    if site := blocked(run["url"]):  # checked at queue time; again before anything opens
+        raise _End("failed", _forbidden_msg(site))
     tab = browser.open(run["url"], run["hosts"])
     tabs[rid] = tab
     _fill(rid, tab)
@@ -1052,6 +1070,12 @@ def _fill(rid: int, tab, n: int = 1, pages: list | None = None, trust: bool = Fa
             continue
         if tab.already_applied():
             raise _End("failed", "the site says you already applied")
+        if forbidden(tab.host()) and not run["answers"].get("_opened") and not tab.button("next") \
+                and (b := tab.button("start")):  # a board's posting page: Easy Apply / Apply now opens its form, once
+            db.update_run(rid, answers=run["answers"] | {"_opened": True})  # kept: a resumed run never presses it twice
+            tab.click(b)
+            tab.idle(2500)
+            continue
         ev = _evidence_dir(job, rid)
         fields = tab.scan()
         data = ext_autofill([f.get("label") or "" for f in fields], eeo=bool(run["eeo"]), salary=True)
@@ -1080,6 +1104,8 @@ def _fill(rid: int, tab, n: int = 1, pages: list | None = None, trust: bool = Fa
         pages = [p for p in pages if p["page"] != n] + [{"page": n, "url": tab.url, "items": items}]
         db.update_run(rid, plan=pages, step=f"page {n}", evidence=str(ev))
         sub, nxt = tab.button("submit"), tab.button("next")
+        if sub and forbidden(tab.host()) and apply_ats.START_RE.search(sub["text"]):
+            sub = None  # a board's "Apply now" opens its form: never the final Submit
         if sub and not nxt:
             return _final(rid, tab, pages)
         if not nxt:

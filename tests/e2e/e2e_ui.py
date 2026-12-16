@@ -116,6 +116,17 @@ class UI(E2ETestCase):
             grp.get_by_role("button", name="Stop the agent").click()
 
 
+    def test_tailor_and_apply_runs_the_pipeline_up_to_apply(self):  # one button: tailor, letter, answers, then the agent in your mode
+        import json
+
+        self.page.route("**/api/run/pipeline_run", lambda r: r.fulfill(json={"error": "stub: nothing ran"}))
+        self.page.evaluate("S.apply.available = null")
+        grp = self.open_job(self.ids["saved"]).locator("#jApply")
+        with self.page.expect_request("**/api/run/pipeline_run") as req:
+            grp.get_by_role("button", name="Tailor & apply").click()
+        # the steps before Apply first; the agent then starts through /api/apply/start with the mode shown beside it
+        self.assertEqual(json.loads(req.value.post_data), {"id": self.ids["saved"], "to": "answers"})
+
     def test_apply_group_says_why_the_agent_cannot_run(self):  # pass 35: no browser / Playwright -> the reason, no dead button
         self.page.evaluate("S.apply.available = 'no Edge or Chrome found (set LODESTAR_BROWSER to a Chromium browser)'")
         grp = self.open_job(self.ids["saved"]).locator("#jApply")

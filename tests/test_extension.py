@@ -390,7 +390,7 @@ class BoardScan(Base):
         super().setUp()
         from lodestar import extscan, util
 
-        old = {k: settings.pref(k) for k in ("ext_scan", "ext_scan_hours")}
+        old = {k: settings.pref(k) for k in ("ext_scan",)}
         self.addCleanup(lambda: [settings.set_pref(k, v) for k, v in old.items()])
         clear = lambda: (db.con().execute("DELETE FROM meta WHERE key LIKE 'extscan:%'"),  # noqa: E731
                          db.con().execute("DELETE FROM watches WHERE url LIKE 'search:scan %'"),
@@ -424,18 +424,23 @@ class BoardScan(Base):
 
     def test_due_builds_each_boards_search_once_per_window(self):
         settings.set_pref("ext_scan", True)
-        # a long interval by default (a day per site) and never under 12 hours: boards flag frequent readers
-        self.assertEqual((settings.PREFS["ext_scan_hours"], settings.RANGES["ext_scan_hours"]), (24, (12, 168)))
-        with self.assertRaises(SystemExit):
-            settings.set_pref("ext_scan_hours", 6)
-        settings.set_pref("ext_scan_hours", 24)
+        # each board waits a fresh random 7 h 38 m - 8 h 22 m after every read (no fixed rhythm); no setting for it
+        self.assertEqual(self.x.SCAN_GAP, (7 * 3600 + 38 * 60, 8 * 3600 + 22 * 60))
+        self.assertNotIn("ext_scan_hours", settings.PREFS)
+        st = settings.load()
+        st["prefs"]["ext_scan_hours"] = 24  # an older settings.json: the retired key is dropped, never shown as a raw pref
+        settings.save(st)
+        self.assertNotIn("ext_scan_hours", settings.load()["prefs"])
         self.assertEqual(self.x.due()["urls"], [])  # no saved search: nothing to read
         db.add_watch("search:scan data engineer", "", {"location": "Portland, OR"})
         got = self.x.due(now=1_000_000)["urls"]
         self.assertEqual([u["site"] for u in got], list(self.x.SITES))
         self.assertIn({"site": "Indeed", "url": "https://www.indeed.com/jobs?q=scan+data+engineer&l=Portland%2C+OR"}, got)
-        self.assertEqual(self.x.due(now=1_000_000 + 23 * 3600)["urls"], [])  # inside the window: none again
-        self.assertEqual(len(self.x.due(now=1_000_000 + 24 * 3600)["urls"]), 5)
+        nexts = [self.x._meta(s)["next"] - 1_000_000 for s in self.x.SITES]
+        self.assertTrue(all(self.x.SCAN_GAP[0] <= g <= self.x.SCAN_GAP[1] for g in nexts), nexts)
+        self.assertGreater(len(set(nexts)), 1)  # drawn per board
+        self.assertEqual(self.x.due(now=1_000_000 + self.x.SCAN_GAP[0] - 1)["urls"], [])  # inside the window: none again
+        self.assertEqual(len(self.x.due(now=1_000_000 + self.x.SCAN_GAP[1])["urls"]), 5)
 
     def test_listings_keep_only_that_boards_links_and_land_in_all_jobs(self):
         settings.set_pref("ext_scan", True)

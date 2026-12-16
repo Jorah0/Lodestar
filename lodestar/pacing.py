@@ -1,6 +1,6 @@
 """Application pacing for the job sites you browse yourself (pass 36): LinkedIn, Indeed, Glassdoor, ZipRecruiter and
-SimplyHired, and the Jobs tab's More sites (Dice, Monster / CareerBuilder, Built In, Idealist, USAJOBS). Lodestar never opens these sites itself (apply_agent.forbidden); you browse, save postings with the
-extension and apply there. Each site gets a daily and a weekly cap (yours to change): Lodestar counts the jobs you
+SimplyHired, and the Jobs tab's More sites (Dice, Monster / CareerBuilder, Built In, Idealist, USAJOBS). Lodestar never opens these sites itself (apply_agent.forbidden), except the apply agent's board runs with pref
+apply_on_boards (their queue checks check() too); you browse, save postings with the extension and apply there. Each site gets a daily and a weekly cap (yours to change): Lodestar counts the jobs you
 marked applied whose link (or application link) is on that site, warns on Today and in the job drawer at the cap, and
 refuses an extension fill on that site until the window passes. A company's own careers site is never capped."""
 import json

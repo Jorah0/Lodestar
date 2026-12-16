@@ -181,11 +181,19 @@ function applyGroup(j) {  // pass 32: the apply agent from the page (blueprint 2
     <span class="muted">${esc(off)}</span></div></div>`;
   return `<div class="group" id="jApply"><h4>Apply</h4>
     <div class="row"><label class="muted">mode <select id="jApplyMode" aria-label="Apply agent mode"><option value="stop">fill, I press Submit</option><option value="review">fill, submit after my Inbox approval</option></select></label>
-      <button class="b sm" onclick="applyStart(${Number(j.id)}, this)">Fill application</button>
+      <button class="b sm" onclick="tailorApply(${Number(j.id)}, this)" title="One click: tailor the resume, write the letter and form answers for this job (the steps not done yet), then start the apply agent in the mode chosen here">Tailor &amp; apply</button>
+      <button class="b ghost sm" onclick="applyStart(${Number(j.id)}, this)">Fill application</button>
       <button class="b ghost sm" onclick="applyStop(this)">Stop the agent</button></div>
     <div class="muted" id="jApplyOut" role="status" aria-live="polite">The agent opens the posting's own application page in its own window and fills what it knows; it never submits without your click or approval.</div></div>`;
 }
 function applyInstall(btn) { run('apply_install', {}, r => { toast(r.available || 'the apply agent is ready', r.available ? 'err' : 'ok'); if (!r.available && cur && !drawerDirty()) load().then(() => openJob(cur.job.id)); }, btn); }
+function tailorApply(id, btn) {  // the steps before Apply, then the agent through /api/apply/start in the mode shown
+  run('pipeline_run', { id, to: 'answers' }, r => {
+    if (r.runs.some(x => x.outcome === 'error')) return toast(runsText(r.runs), 'err');
+    if (r.runs.length) toast(runsText(r.runs), 'ok');
+    applyStart(id, btn);
+  }, btn);
+}
 async function applyStart(id, btn) {
   btn.disabled = true;
   const r = await api('/api/apply/start', { ids: [Number(id)], mode: $('#jApplyMode').value });
