@@ -174,7 +174,7 @@ class Extension(E2ETestCase):
     def test_pairs_through_the_popup_and_captures_the_postings_own_data(self):
         type(self).paired = False  # this test pairs through the UI whatever ran before
         tab, popup = self.form("greenhouse.html")
-        self.assertRegex(self.status(popup, "connected"), r"^Lodestar 0\.2\.0 connected \(port \d+\)\.$")
+        self.assertRegex(self.status(popup, "connected"), r"^Lodestar 0\.2\.1 connected \(port \d+\)\.$")
         mine = [e for e in extension.paired() if e["origin"] == self.ext]
         self.assertTrue(mine and mine[-1]["label"] in ("Edge", "Chrome"))  # pinned to this extension's own Origin
         self.page.wait_for_function("document.getElementById('extCode').textContent === ''")  # the used code goes away

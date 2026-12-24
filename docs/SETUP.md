@@ -3148,7 +3148,7 @@ tries; press Pair a browser again for a new one. Once the browser pairs, Setup c
 
 **Use it.** Open a posting or an application form, click the Lodestar icon:
 
-- The popup first finds Lodestar (the paired port, then 8765-8774) and shows "Lodestar 0.2.0 connected (port N)". The
+- The popup first finds Lodestar (the paired port, then 8765-8774) and shows "Lodestar 0.2.1 connected (port N)". The
   buttons stay disabled until that check proves the answer came from your Lodestar.
 - **Capture this posting**: "Tracked #12: Company - Title", or "Already on your Board (#12)" for a URL you track.
   Select the posting text first if the page is busy; a selection over 200 characters is sent instead of the page.

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Lodestar",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Send postings to your local Lodestar, fill forms and, if you turn it on, read your saved searches on job boards. Never submits.",
   "minimum_chrome_version": "120",
   "action": {
