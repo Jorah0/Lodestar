@@ -27,6 +27,9 @@ SNAPSHOTS = HOME / "snapshots"
 ALERTS = HOME / "alerts.log"
 
 
+DOTENV: set[str] = set()  # names whose value a .env file gave: yours, not a launcher's (launched)
+
+
 def _load_dotenv(path: Path) -> None:
     if not path.is_file():
         return
@@ -35,7 +38,9 @@ def _load_dotenv(path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip("'\""))
+        k, v = k.strip(), v.strip().strip("'\"")
+        if os.environ.setdefault(k, v) == v:  # the same value already there: a Restart hands the old process's .env on
+            DOTENV.add(k)
 
 
 _load_dotenv(Path.cwd() / ".env")
@@ -53,6 +58,12 @@ def full_ai_check(what: str) -> None:
     settings or the vault: refused while Full AI (advisor.auto) is applying changes on this thread."""
     if getattr(FULL_AI, "on", False):
         raise SystemExit(f"Full AI never {what}: that stays your click")
+
+
+def launched(name: str) -> bool:
+    """The environment Lodestar was started with sets this, no .env file: a launcher such as Denwright, or a variable set
+    in Windows itself. The two cannot be told apart, so the page says "set outside Lodestar"."""
+    return bool(os.environ.get(name)) and name not in DOTENV
 
 
 def setting(name: str, default=None):

@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import config, db, updater
+from . import ai, config, db, updater
 from .util import NO_WINDOW
 
 ENV_DIR = config.HOME / "train-env"
@@ -170,7 +170,8 @@ def env_python() -> Path:
 
 def worker_env() -> dict:
     """os.environ without anything that looks like a key, token, secret or password: the worker never sees one."""
-    return {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)}
+    wired = ai.wired_ollama()  # `ollama create` (export) must reach the Ollama Lodestar uses
+    return {k: v for k, v in os.environ.items() if not SECRET_ENV.search(k)} | ({"OLLAMA_HOST": wired} if wired else {})
 
 
 _LAST: dict = {}  # the last full probe, for pages that redraw often (env_status(cached=True))

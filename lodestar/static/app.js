@@ -2949,7 +2949,8 @@ function bulkPipe(useTo, btn) {
 let AI_MODELS = null;
 function renderAiPill() {
   const p = S.primary, pill = $('#aiPill'); if (!pill) return;
-  pill.textContent = p ? `AI: ${p.provider} · ${p.model}` : 'AI: none linked';
+  pill.textContent = p ? `AI: ${p.provider} · ${p.model}${p.cloud ? ' (runs at ollama.com)' : ''}${p.launcher ? ' (set outside Lodestar)' : ''}` : 'AI: none linked';
+  $('#aiLauncher').hidden = !(p && p.launcher);
 }
 function aiSwitchToggle(open) {
   const box = $('#aiSwitch'), show = open === undefined ? box.hidden : open;
@@ -3007,7 +3008,7 @@ function aiUse(btn) {
   const provider = $('#aiProv').value, model = $('#aiModelOwn').value.trim() || $('#aiModel').value;
   run('ai_primary', { provider, ...(model ? { model } : {}) }, r => {
     S.primary = r; $('#aiModelOwn').value = ''; renderAiPill(); aiSwitchToggle(false);
-    toast(`primary AI: ${r.provider} · ${r.model}`, 'ok');
+    toast(r.launcher ? `saved for a start without the outside setting; this run stays on ${r.provider} · ${r.model}` : `primary AI: ${r.provider} · ${r.model}`, 'ok');
   }, btn);
 }
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#aiSwitch').hidden) aiSwitchToggle(false); });

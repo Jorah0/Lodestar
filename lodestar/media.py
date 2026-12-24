@@ -18,7 +18,8 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from . import config, db
+from . import ai, config, db
+from .ai_turn import AiTurn
 
 REGISTRY = Path(__file__).parent / "data" / "media_runtimes.json"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -40,7 +41,9 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 
 def registry() -> dict:
-    return {k: v for k, v in json.loads(REGISTRY.read_text(encoding="utf-8")).items() if not k.startswith("_")}
+    reg = {k: v for k, v in json.loads(REGISTRY.read_text(encoding="utf-8")).items() if not k.startswith("_")}
+    reg["ollama_image"]["base"] = ai.wired_ollama() or reg["ollama_image"]["base"]
+    return reg
 
 
 def _loopback(url: str) -> str:
@@ -225,10 +228,11 @@ def submit(runtime: str, recipe: dict) -> dict:
                   (job["id"], runtime, job["operation"], rhash, "running", job["peak"]))
     folder = Path(config.HOME) / "media" / job["id"]
     try:
-        if runtime == "comfyui":
-            job["artifacts"] = _comfy(base, body, folder, job["id"])
-        else:
-            job["artifacts"] = _localai(base, rt, job["operation"], body, folder)
+        with AiTurn():
+            if runtime == "comfyui":
+                job["artifacts"] = _comfy(base, body, folder, job["id"])
+            else:
+                job["artifacts"] = _localai(base, rt, job["operation"], body, folder)
         job["status"] = "done"
     except TimeoutError as e:
         job["status"], job["error"] = "timeout", str(e)[:300]

@@ -35,7 +35,7 @@ def steps(full: bool) -> list[tuple[str, list[str] | None, dict, str]]:
          if node else None, {}, "node not installed"),
         ("extension tests", [node, "--test", "extension/test/*.test.mjs"] if node else None, {}, "node not installed"),
         ("unit tests", [PY, "-W", "ignore::ResourceWarning", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"],
-         {"PYTHONIOENCODING": "utf-8"}, ""),
+         {"PYTHONIOENCODING": "utf-8", "LODESTAR_OLLAMA_URL": "", "DENWRIGHT_LOGINS": ""}, ""),
     ]
     if full:
         e2e_ok = has("playwright")

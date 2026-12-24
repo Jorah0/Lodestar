@@ -16,6 +16,7 @@
   <div class="panel" id="aiSwitch" hidden role="dialog" aria-label="Switch the primary AI" style="position:absolute;right:16px;top:52px;z-index:50;min-width:320px;max-width:calc(100vw - 32px)">
     <h3 style="margin-top:0">Primary AI</h3>
     <div class="row"><label class="muted">Provider <select id="aiProv" onchange="aiModels()"></select></label></div>
+    <p class="muted" id="aiLauncher" hidden>The provider is set outside Lodestar for this run: by the program that started it, or in Windows itself. What you choose here is saved and used when Lodestar starts without that setting.</p>
     <div class="row"><label class="muted">Model <select id="aiModel"></select></label><input id="aiModelOwn" placeholder="or type a model id" aria-label="model id" style="width:170px"></div>
     <div class="row"><button class="b" onclick="aiUse(this)">Use</button><button class="b ghost" onclick="aiSwitchToggle(false)">Close</button><span class="muted" id="aiSwitchNote"></span></div>
     <h4>Council <label class="muted" style="font-weight:400"><input type="checkbox" id="aiCouncilOn" onchange="aiCouncilOn(this)"> on</label></h4>

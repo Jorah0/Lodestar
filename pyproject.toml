@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lodestar"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lodestar: AI job-search workbot. Resume tailoring, cover letters, email + website monitoring, approvals inbox, idea crafting, resume tailoring, cover letters, email + website monitoring, credential vault, application tracker, multi-AI council"
 requires-python = ">=3.11"
 dependencies = ["keyring>=24", "python-docx>=1.1"]

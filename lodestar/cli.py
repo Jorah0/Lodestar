@@ -149,7 +149,7 @@ def cmd_usage(a):
 def cmd_primary(a):
     """`lodestar primary [PROVIDER [MODEL]]`: show or swap the primary AI (pass 49)."""
     r = ai.set_primary(a.provider, a.model) if a.provider else ai.primary()
-    print(f"primary AI: {r['provider']} / {r['model']}" if r else ai.NO_PROVIDER)
+    print(f"primary AI: {r['provider']} / {r['model']}{' (runs at ollama.com)' if r.get('cloud') else ''}" if r else ai.NO_PROVIDER)
 
 
 def cmd_jobmodel(a):

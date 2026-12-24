@@ -18,6 +18,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 if "lodestar.config" not in sys.modules:  # same temp home as test_lodestar.py when that file was imported first
     os.environ["LODESTAR_HOME"] = tempfile.mkdtemp(prefix="lodestar-test-")
@@ -29,7 +30,7 @@ from lodestar import ai, cli, connections, doctor, extras, mailconn, settings, u
 KEY = "sk-ant-api03-SECRETSECRETSECRET"  # secret-scan: fake
 PW = "abcdefghijklmnop"
 ENV = [e["key"] for e in connections.REGISTRY.values() if e["key"]] + [f"{n.upper()}_MODEL" for n in ai.PROVIDERS] + [
-    "LODESTAR_PROVIDER", "LODESTAR_NO_STARTUP_CHECK", "EMAIL_PRESET", "IMAP_USER", "IMAP_PASS", *mailconn.KEYS.values()]
+    "LODESTAR_PROVIDER", "LODESTAR_OLLAMA_URL", "LODESTAR_NO_STARTUP_CHECK", "EMAIL_PRESET", "IMAP_USER", "IMAP_PASS", *mailconn.KEYS.values()]
 MODELS = {  # url fragment -> body of a 200 answer
     "api.anthropic.com": {"data": [{"id": "claude-sonnet-5-5"}, {"id": "claude-haiku-5"}], "has_more": False},
     "api.openai.com": {"data": [{"id": "gpt-5"}, {"id": "gpt-4.1"}]},
@@ -74,6 +75,10 @@ class Base(unittest.TestCase):
         k.set_password = lambda svc, name, v: self.store.__setitem__((svc, name), v)
         k.delete_password = delete
         connections.urlopen = urlopen
+        for p in (mock.patch.object(ai, "local_urlopen", urlopen),  # Ollama's own opener; its address, never an inherited one
+                  mock.patch.dict(ai.PROVIDERS["ollama"], url="http://localhost:11434/v1/chat/completions")):
+            p.start()
+            self.addCleanup(p.stop)
         settings.PATH.write_text("{}", encoding="utf-8")
         connections.PATH.unlink(missing_ok=True)
         self.set_model = []

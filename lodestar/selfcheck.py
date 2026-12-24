@@ -34,7 +34,7 @@ def page(out_json: Path) -> dict:
 
     home = tempfile.mkdtemp(prefix="lodestar-selfcheck-")
     env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")} | {
-        "LODESTAR_HOME": home, "LODESTAR_VAULT_SERVICE": "", "LODESTAR_SELFCHECK_HOME": "1",
+        "LODESTAR_HOME": home, "LODESTAR_VAULT_SERVICE": "", "LODESTAR_SELFCHECK_HOME": "1", "DENWRIGHT_LOGINS": "",
         "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring", "LODESTAR_NO_STARTUP_CHECK": "1"}
     code, out, err = _proc([sys.executable, "-m", "lodestar.selfcheck_page", str(out_json)],
                            Path(__file__).resolve().parent.parent, 300, env)

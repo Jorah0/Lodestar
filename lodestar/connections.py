@@ -11,11 +11,12 @@ import threading
 import time
 import urllib.error
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from . import ai, db, settings, util, vault
-from .config import HOME, setting
+from .config import FULL_AI, HOME, launched, setting
 
 PATH = HOME / "connections.json"
 _LOCK = threading.Lock()
@@ -107,6 +108,7 @@ def record(kind: str, name: str | None, result: dict, key_fp: str) -> None:
             data["keys"][name] = rec
         lost = _change(data, kind, name or "mail", old.get("status", ""), rec.get("status", ""), rec.get("detail", ""))
         _save(data)
+    tell()
     if lost:
         notify(lost)
 
@@ -215,6 +217,7 @@ def _forget(name: str) -> None:
         data = _load(strict=True)
         if data["keys"].pop(name, None) is not None:
             _save(data)
+    tell()
 
 
 def resolve(name: str) -> str:
@@ -298,7 +301,7 @@ def verify_key(name: str, key: str | None = None) -> dict:
         return res | {"detail": redact(res["detail"], key, ident)[:160]}
     host = urlsplit(_url(name)).hostname
     try:
-        with urlopen(Request(_url(name), headers=_headers(name, key)), timeout=15) as r:
+        with (ai.local_urlopen if name == "ollama" else urlopen)(Request(_url(name), headers=_headers(name, key)), timeout=15) as r:
             data = json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:  # before URLError: HTTPError is one
         try:
@@ -421,6 +424,55 @@ def status() -> dict:
             "history": (data.get("history") or [])[:60], "lost": lost()}
 
 
+# ------------------------------------------------------------------- the status file a launcher reads (DENWRIGHT_LOGINS)
+_TELL = threading.Lock()
+
+
+def _iso(ts) -> str:
+    try:
+        return datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _login_state(rec: dict) -> dict:
+    """A stored check as {state, checked?}. Out of quota or credit: the key itself was accepted."""
+    state = {"verified": "works", "failed": "refused", "unreachable": "unreachable"}.get(rec.get("status", ""), "saved")
+    if rec.get("quota") or str(rec.get("detail") or "").startswith("no credit"):
+        state = "works"
+    return {"state": state} | ({"checked": t} if (t := _iso(rec.get("checked_at"))) else {})
+
+
+def tell() -> None:
+    """Write the state of each key and of the mailbox to the file DENWRIGHT_LOGINS names (at start and on each change):
+    states and times only, never a key, name, address or message. Nothing without the variable or while Full AI writes.
+    A key the launcher passed is not Lodestar's own, so only its saved copy counts. Never raises."""
+    path = Path(os.environ.get("DENWRIGHT_LOGINS", "").strip())
+    if not path.is_absolute() or getattr(FULL_AI, "on", False):
+        return
+    from . import mailconn
+
+    try:
+        if not path.parent.is_dir():
+            return
+        with _TELL:  # read and written in one go, so an older reading never lands last
+            now, out = status(), {}
+            for n, k in now["keys"].items():
+                if not (var := REGISTRY[n]["key"]):
+                    continue  # Ollama: no login
+                own = bool(vault.get(var)) if launched(var) else k["linked"]
+                out[n] = {"state": "none"} if not own else {"state": "saved"} if launched(var) else _login_state(k)
+            mail = mailconn.status()
+            out["mail"] = _login_state(now["mail"]) if mail["configured"] else {"state": "none"}
+            if mail["configured"] and mail["needs_signin"]:
+                out["mail"]["state"] = "refused"
+            if mail["configured"] and (until := _iso(mail["refresh_expires"])):
+                out["mail"]["until"] = until
+            util.write_atomic(path, json.dumps({"v": 1, "at": _iso(_now()), "logins": out}))
+    except (Exception, SystemExit):  # ponytail: the launcher shows the last state until the next change
+        pass
+
+
 def check(name: str) -> dict:
     """Verify one linked key now and remember the result (never changes settings)."""
     name = resolve(name)
@@ -481,21 +533,26 @@ CHECKING = threading.Event()
 
 
 def start_checks(delay: float = 2.0) -> bool:
-    """Once per process: re-verify every linked key and the connected mailbox on a daemon thread. Never raises."""
+    """Once per process: re-verify every linked key and the connected mailbox on a daemon thread. Never raises.
+    With the check off, a launcher that asked (DENWRIGHT_LOGINS) still gets the stored states."""
     global _STARTED
-    if _STARTED or os.environ.get("LODESTAR_NO_STARTUP_CHECK") == "1":
+    off = os.environ.get("LODESTAR_NO_STARTUP_CHECK") == "1"
+    if _STARTED or (off and not os.environ.get("DENWRIGHT_LOGINS")):
         return False
-    _STARTED = True
+    _STARTED = not off
     try:
-        threading.Thread(target=_run_checks, args=(delay,), daemon=True, name="lodestar-checks").start()
+        threading.Thread(target=_run_checks, args=(delay, off), daemon=True, name="lodestar-checks").start()
     except Exception:  # ponytail: a thread that cannot start just means no check this run
         return False
     return True
 
 
-def _run_checks(delay: float) -> None:
+def _run_checks(delay: float, off: bool = False) -> None:
     from . import db
 
+    tell()
+    if off:
+        return db.release()
     time.sleep(delay)  # the window and the first /api/state come first
     try:
         # ponytail: one pass; unreachable waits for the next start or a Re-check click (no retry schedule)

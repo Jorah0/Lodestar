@@ -1,7 +1,9 @@
 """The primary AI switcher in the top bar (pass 49): the pill names the provider and model, the switcher lists the
 linked providers, a typed model id is used, the pill and the saved preferences follow, Escape closes it, and a bad id
 is refused in place."""
+import os
 import unittest
+from unittest import mock
 
 from harness import E2ETestCase
 
@@ -34,6 +36,34 @@ class Primary(E2ETestCase):
         self.run_click(box.get_by_role("button", name="Use"))
         self.expect_toast("model id", "err")
         self.assertEqual(settings.pref("models")["anthropic"], "claude-opus-5-5")
+
+    def test_a_choice_made_outside_lodestar_is_named_beside_the_provider(self):
+        snap = settings.load()
+        self.addCleanup(settings.save, snap)
+        pill, note = self.page.locator("#aiPill"), self.page.locator("#aiLauncher")
+        self.assertNotIn("outside", pill.text_content())
+        with mock.patch.dict(os.environ, LODESTAR_PROVIDER="ollama", OLLAMA_MODEL="gemma3:4b"):
+            self.page.reload()
+            self.idle()
+            self.assertEqual(pill.text_content(), "AI: ollama · gemma3:4b (set outside Lodestar)")
+            pill.click()
+            self.assertIn("set outside Lodestar", note.text_content())
+            self.assertTrue(note.is_visible())
+            self.page.select_option("#aiProv", "anthropic")
+            self.page.fill("#aiModelOwn", "claude-opus-5-5")
+            self.run_click(self.page.locator("#aiSwitch").get_by_role("button", name="Use"))
+            self.expect_toast("this run stays on ollama", "ok")
+            self.assertIn("ollama", pill.text_content())
+            self.assertEqual(settings.pref("provider"), "anthropic")
+            os.environ["OLLAMA_MODEL"] = "gpt-oss:120b-cloud"
+            self.page.reload()
+            self.idle()
+            self.assertEqual(pill.text_content(), "AI: ollama · gpt-oss:120b-cloud (runs at ollama.com) (set outside Lodestar)")
+        self.page.reload()
+        self.idle()
+        self.assertEqual(pill.text_content(), "AI: anthropic · claude-opus-5-5")
+        pill.click()
+        self.assertTrue(note.is_hidden())
 
     def test_choose_the_council_models(self):  # pass 50
         snap = settings.load()

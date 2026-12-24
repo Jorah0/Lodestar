@@ -361,7 +361,9 @@ def _gate(repo: Path) -> None:
                 env[k.strip()] = ""
     env |= {"PYTHONDONTWRITEBYTECODE": "1"}  # no __pycache__ left behind to make the tree look dirty
     with tempfile.TemporaryDirectory(prefix="lodestar-update-gate-", ignore_cleanup_errors=True) as home:
-        env |= {"LODESTAR_HOME": home, "LODESTAR_VAULT_SERVICE": ""}  # "": the temp home's own keyring namespace
+        env |= {k: "" for k in env if k == "LODESTAR_PROVIDER" or k.endswith("_MODEL")}  # the tests expect no chosen AI
+        env |= {"LODESTAR_HOME": home, "LODESTAR_OLLAMA_URL": "", "DENWRIGHT_LOGINS": "",
+                "LODESTAR_VAULT_SERVICE": ""}  # "": the temp home's own keyring namespace
         if (repo / "tests").is_dir():
             _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], repo, GATE_TIMEOUT, env)
         _, out, err = _proc([sys.executable, "-m", "lodestar", "doctor"], repo, 300, env)

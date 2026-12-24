@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 if "lodestar.config" not in sys.modules:  # same temp home as test_lodestar.py when that file was imported first
     os.environ["LODESTAR_HOME"] = tempfile.mkdtemp(prefix="lodestar-test-")
@@ -105,7 +106,7 @@ class Probe(unittest.TestCase):
             "http://127.0.0.1:11434/api/version": b'{"version": "0.13.0"}',
             "http://127.0.0.1:11434/api/tags": {"models": [{"name": "x/z-image-turbo"}]},
         }
-        with Patch(_get=lambda url, timeout=10, raw=False: answers[url]):
+        with Patch(_get=lambda url, timeout=10, raw=False: answers[url]), mock.patch.dict(os.environ, LODESTAR_OLLAMA_URL=""):
             out = media.probe()
         self.assertEqual(out["comfyui"], {"up": True, "version": "0.3.60", "models": ["sdxl_base.safetensors"], "error": None})
         self.assertEqual((out["localai"]["version"], out["localai"]["models"]), (None, ["stablediffusion", "piper"]))

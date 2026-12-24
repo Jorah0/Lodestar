@@ -455,6 +455,9 @@ def _expired(provider: str, reason: str):
     vault.set("OAUTH_NEEDS_SIGNIN", _clean(reason, 120) or "refused")
     vault.delete("EMAIL_VERIFIED")
     _TOKEN.clear()
+    from .connections import tell
+
+    tell()
     raise SystemExit(needs_text(provider)) from None
 
 

@@ -39,7 +39,8 @@ for _env in {Path.cwd() / ".env", ROOT / ".env"}:
             if "=" in _ln and re.fullmatch(r"[A-Z][A-Z0-9_]*", _k) and _k != "LODESTAR_HOME":
                 os.environ[_k] = ""
 # LODESTAR_VAULT_SERVICE "": the temp home's own keyring namespace (vault.namespace), never a fixed, real one
-for _k in ("LODESTAR_NOTIFY_EMAIL", "LODESTAR_PROVIDER", "OBSIDIAN_VAULT", "LODESTAR_VAULT_SERVICE"):
+for _k in ("LODESTAR_NOTIFY_EMAIL", "LODESTAR_PROVIDER", "OBSIDIAN_VAULT", "LODESTAR_OLLAMA_URL", "DENWRIGHT_LOGINS",
+           "LODESTAR_VAULT_SERVICE"):
     os.environ[_k] = ""
 
 try:
@@ -275,6 +276,7 @@ class E2ETestCase(unittest.TestCase):
 
         for mod in (urllib.request, connections, oauth, jobmodel):  # jobmodel: its proxy-free loopback opener
             cls._patch(mod, "urlopen", urlopen)
+        cls._patch(ai, "local_urlopen", urlopen)
         for name in ("IMAP4", "IMAP4_SSL"):
             cls._patch(imaplib, name, FakeMail)
         for name in ("SMTP", "SMTP_SSL"):

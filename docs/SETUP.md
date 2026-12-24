@@ -809,6 +809,10 @@ a model override such as `ANTHROPIC_MODEL`, ...) from the first place that has i
 Linux). They are never written to disk in plain text, never shown again after you paste them, and never put in logs,
 exports or backups. Only names and usernames are listed in `vault_index.json`.
 
+**A launcher's status file.** If the environment variable `DENWRIGHT_LOGINS` names a file (Denwright sets it), Lodestar
+writes there which of its own keys and mailbox sign-in work: `none`, `saved`, `works`, `refused` or `unreachable`, with
+the time of the last check. It never holds a key, an address or a message. Without the variable nothing is written.
+
 How to store and remove secrets: AI keys in [AI keys](#ai-keys), your mailbox in [Email: pick a way to connect](#email-pick-a-way-to-connect), and
 anything else (with the `lodestar vault` commands) in [Other secrets (the vault)](#other-secrets-the-vault).
 
@@ -1256,7 +1260,18 @@ lodestar keys rm ollama        # unlink Ollama (clears its saved model)
 ### Local models (Ollama)
 
 What it is for: run the AI on your own computer, free and private. Nothing about you leaves the machine. Lodestar talks
-to Ollama at `http://localhost:11434` (fixed address).
+to Ollama at `http://localhost:11434`, directly (never through `HTTP_PROXY`, never following a redirect).
+
+The exception is an Ollama cloud model (its name ends in `:cloud` or `-cloud`): Ollama passes your text on to ollama.com.
+Lodestar never picks one for you, and **Local only (Ollama)** refuses one. If you name one yourself it is used, and the AI
+pill says "runs at ollama.com".
+
+Ollama on another port: set `LODESTAR_OLLAMA_URL` (an environment variable or a `.env` line, read when Lodestar starts;
+a launcher such as Denwright can set it for one run). Give the address without `/v1`, for example
+`http://127.0.0.1:11500`. Only `http` to this computer (`127.0.0.1`, `localhost` or `[::1]`) with an optional port is
+accepted, with no user name, path (not even a closing `/`), `?` or `#`: your resume and mail text goes there. Anything
+else, or blank, is ignored and the default is used. It is never saved and never turns Ollama on or changes the
+provider or model. A Lodestar started without it (the scheduled task, a shortcut) uses the default address.
 
 1. Install Ollama from https://ollama.com/download and start it.
 2. Download a model, for example:
@@ -1276,7 +1291,8 @@ to Ollama at `http://localhost:11434` (fixed address).
    and idea crafting to Ollama, and pins a model Ollama serves.
 
    If Ollama is not running or serves no model you see `local-only preset NOT applied (nothing changed): Ollama is not
-   reachable at localhost:11434 or serves no model.` Start Ollama, pull a model, and run it again.
+   reachable at localhost:11434 or serves no model.` (it names the address in use). Start Ollama, pull a model, and run
+   it again.
 
 Other ways to turn Ollama on: store the model name (`lodestar vault set OLLAMA_MODEL llama3.1`, or an
 `OLLAMA_MODEL=llama3.1` line in `.env`), or pick `ollama` as the default provider. Picking **Ollama (local, no key)**
@@ -1359,6 +1375,10 @@ before the command name:
 ```powershell
 lodestar -p groq ask "Summarize this posting in three lines"
 ```
+
+A launcher such as Denwright can set `LODESTAR_PROVIDER` (and `OLLAMA_MODEL`) for one run. The AI pill then says "set
+outside Lodestar", as it does when you set that variable in Windows itself. What you pick there is saved and used when
+Lodestar starts without it. A changed `.env` line counts from the next start; Restart is one.
 
 (`lodestar ask "..." -p groq`, with `-p` after the command, is refused.)
 

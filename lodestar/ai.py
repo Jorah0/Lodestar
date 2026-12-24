@@ -3,6 +3,7 @@ OpenRouter, Mistral, Ollama). `council()` asks several providers and synthesizes
 """
 import contextlib
 import json
+import os
 import re
 import threading
 import time
@@ -10,9 +11,19 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 
-from .config import HOME, setting
+from .config import HOME, launched, setting
+from .util import _NoRedirect
 
 USAGE = HOME / "usage.jsonl"
+
+
+def wired_ollama() -> str:
+    """LODESTAR_OLLAMA_URL (environment or .env): where this computer's Ollama answers, set by a launcher for this run.
+    '' unless it is exactly http + a loopback host + an optional port: resume and mail text goes there. Never saved."""
+    m = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?",
+                     os.environ.get("LODESTAR_OLLAMA_URL", "").strip().lower())
+    return m[0] if m and 0 < int(m[1] or 80) < 65536 else ""
+
 
 PROVIDERS = {
     "anthropic": dict(kind="anthropic", url="https://api.anthropic.com/v1/messages", model="claude-sonnet-5-5", key="ANTHROPIC_API_KEY"),
@@ -21,8 +32,16 @@ PROVIDERS = {
     "groq": dict(kind="openai", url="https://api.groq.com/openai/v1/chat/completions", model="llama-3.3-70b-versatile", key="GROQ_API_KEY"),
     "openrouter": dict(kind="openai", url="https://openrouter.ai/api/v1/chat/completions", model="anthropic/claude-sonnet-4.5", key="OPENROUTER_API_KEY"),
     "mistral": dict(kind="openai", url="https://api.mistral.ai/v1/chat/completions", model="mistral-large-latest", key="MISTRAL_API_KEY"),
-    "ollama": dict(kind="openai", url="http://localhost:11434/v1/chat/completions", model="llama3.1", key=None),
+    "ollama": dict(kind="openai", url=(wired_ollama() or "http://localhost:11434") + "/v1/chat/completions", model="llama3.1", key=None),
 }
+
+# every call to Ollama (loopback): never through HTTP_PROXY, never sent on to another host
+local_urlopen = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect).open
+
+
+def _open(req: urllib.request.Request, timeout: int):
+    local = req.full_url.startswith(PROVIDERS["ollama"]["url"].removesuffix("chat/completions"))
+    return (local_urlopen if local else urllib.request.urlopen)(req, timeout=timeout)
 
 
 PREFERRED = {  # first match (substring, case-insensitive) in the provider's model list wins
@@ -82,19 +101,24 @@ MODEL_ID = re.compile(r"[\w.:/@+-]{1,200}")
 
 
 def primary() -> dict | None:
-    """The primary AI every call uses unless it names its own: {provider, model}; None with no provider linked."""
+    """The primary AI every call uses unless it names its own: {provider, model}; None with no provider linked.
+    launcher: True when the environment chose it for this run (LODESTAR_PROVIDER, not a .env line).
+    cloud: True when that Ollama model runs at ollama.com, not on this computer."""
     try:
         name = default_provider()
     except SystemExit:
         return None
-    return {"provider": name, "model": model_for(name)}
+    out = {"provider": name, "model": model_for(name) if name in PROVIDERS else "unknown provider"}  # a typo: chat() says so
+    return out | ({"launcher": True} if launched("LODESTAR_PROVIDER") else {}) | (
+        {"cloud": True} if name == "ollama" and in_cloud(out["model"]) else {})
 
 
 def set_primary(provider: str, model: str | None = None) -> dict:
     """Swap the primary AI (pref provider, and prefs.models for that provider). The provider must be linked (it need not be in the
     council: council_providers bounds the council only); the model id is checked for shape only (a model the provider rejects
     falls back on the first call, as ever). For Ollama, choosing the job model switches pref jobmodel on (it must be
-    built) and naming any other model switches it off, so your pick is the one used. Full AI cannot swap it."""
+    built) and naming any other model switches it off, so your pick is the one used. Full AI cannot swap it.
+    Returns the primary in use: LODESTAR_PROVIDER wins, then your pick is saved for a start without it."""
     from . import settings
     from .config import full_ai_check
 
@@ -120,7 +144,7 @@ def set_primary(provider: str, model: str | None = None) -> dict:
         if not (name == "ollama" and model.startswith("lodestar-jobs")):
             settings.set_model(name, model)
     settings.set_pref("provider", name)
-    return {"provider": name, "model": model_for(name)}
+    return primary()
 
 
 @contextlib.contextmanager
@@ -143,9 +167,18 @@ def pick_model(name: str) -> str | None:
     return pick_from(name, models)
 
 
+def in_cloud(model: str) -> bool:
+    """An Ollama model that runs at ollama.com: the Ollama on this computer only passes your text on. ponytail: known by
+    Ollama's naming; a cloud model copied to another name is missed (/api/show's remote_host would tell)."""
+    return model.strip().lower().endswith((":cloud", "-cloud"))
+
+
 def pick_from(name: str, models: list[str]) -> str | None:
     """The preferred model among the ids a provider listed (first PREFERRED pattern that matches), else the first id.
-    Code and embedding models ('codellama' contains 'llama') come last: they write poor letters and judge fit badly."""
+    Code and embedding models ('codellama' contains 'llama') come last: they write poor letters and judge fit badly.
+    Ollama's cloud models are never picked for you: Ollama stands for "on this computer"."""
+    if name == "ollama":
+        models = [m for m in models if not in_cloud(m)]
     special = re.compile(r"code|coder|embed")
     models = sorted(models, key=lambda m: bool(special.search(m.lower())))  # stable: the provider's order otherwise
     low = [(m.lower(), m) for m in models]
@@ -176,9 +209,13 @@ def local_preset() -> str:
 
     head = "local-only preset: provider=ollama, council_providers=ollama"
     m = setting("OLLAMA_MODEL") or pick_model("ollama")
+    if in_cloud(m or ""):  # only OLLAMA_MODEL can name one: pick_model never does
+        return (f"local-only preset NOT applied (nothing changed): OLLAMA_MODEL names {m}, which runs at ollama.com, not on "
+                "this computer. Name a model you pulled, or remove it, and run this again.")
     if not m:  # nothing saved: a preset pointing at a dead Ollama would also switch off the offline templates
-        return ("local-only preset NOT applied (nothing changed): Ollama is not reachable at localhost:11434 or serves no "
-                "model. Start it, `ollama pull llama3.1`, and run this again.")
+        return ("local-only preset NOT applied (nothing changed): Ollama is not reachable at "
+                f"{PROVIDERS['ollama']['url'].split('/')[2]} or serves no model. Start it, `ollama pull llama3.1`, and run this again "
+                "(a ':cloud' model runs at ollama.com and does not count).")
     settings.set_pref("provider", "ollama")
     settings.set_pref("council_providers", "ollama")
     if setting("OLLAMA_MODEL"):
@@ -231,7 +268,7 @@ def _post(url: str, headers: dict, body: dict, retries: int = 2) -> dict:
     for attempt in range(retries + 1):
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **headers})
         try:
-            with urllib.request.urlopen(req, timeout=180) as r:
+            with _open(req, timeout=180) as r:
                 out = json.loads(r.read())
                 _record(url, body.get("model", ""), out)
                 return out
@@ -369,7 +406,7 @@ def local_vision_models() -> list[str]:
     if "ollama" not in available():
         return []
     try:
-        ids = [m for m in list_models("ollama") if m and not re.search(r"embed|coder|codellama", m, re.I)]
+        ids = [m for m in list_models("ollama") if m and not re.search(r"embed|coder|codellama", m, re.I) and not in_cloud(m)]
     except (Exception, SystemExit):
         return []
     vision = [m for m in ids if _VISION_HINTS.search(m)]
@@ -452,7 +489,7 @@ def list_models(name: str) -> list[str]:
         req = urllib.request.Request("https://api.anthropic.com/v1/models", headers={"x-api-key": key, "anthropic-version": "2023-06-01"})
     else:
         req = urllib.request.Request(p["url"].rsplit("/chat/completions", 1)[0] + "/models", headers={"Authorization": f"Bearer {key}"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with _open(req, timeout=30) as r:
         data = json.loads(r.read()).get("data", [])
     return sorted(m.get("id", "") for m in data if isinstance(m, dict))
 

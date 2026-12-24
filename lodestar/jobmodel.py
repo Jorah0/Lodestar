@@ -168,7 +168,7 @@ def _base_url() -> str:
     return ai.PROVIDERS["ollama"]["url"].split("/v1/", 1)[0]
 
 
-urlopen = urllib.request.build_opener(urllib.request.ProxyHandler({})).open  # loopback, never via HTTP_PROXY (the E2E harness swaps it)
+urlopen = ai.local_urlopen  # loopback, never via HTTP_PROXY or a redirect (the E2E harness swaps it)
 
 
 def _post(path: str, body: dict, timeout: int = 600) -> dict:

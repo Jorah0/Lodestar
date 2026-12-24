@@ -1988,6 +1988,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     vault.set(p["name"], p["value"], p.get("user"))
                 self._json({"ok": True})
+                connections.tell()  # after the answer: a launcher's status file, when one asked
             elif path.startswith("/api/keys/") and len(parts) == 4:  # link {name, key} | check {name?} | remove {name}
                 op = parts[3]
                 if op == "link":  # the key goes into the vault and is verified at once; it never comes back
@@ -2024,6 +2025,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"cancelled": oauth.cancel()})
                 else:
                     self._json({"error": "not found"}, 404)
+                connections.tell()
             elif path.startswith("/api/mail/") and len(parts) == 5:  # link {job_id} | unlink | dismiss | track {company?, title?}
                 mid, op, out = int(parts[3]), parts[4], {"ok": True}
                 if op == "link":  # your own link: never sets the job's contact, never makes the sender trusted

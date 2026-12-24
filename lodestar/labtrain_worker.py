@@ -22,6 +22,7 @@ import json
 import math
 import os
 import random
+import runpy
 import subprocess
 import sys
 import time
@@ -395,8 +396,15 @@ MODES = {"probe": probe, "scratch": scratch, "lora": lora, "export": export}
 
 def main(argv):
     job = Job(argv[1])
+    # by path: with -I this folder isn't searched, and lodestar isn't installed in the training environment
+    turn = runpy.run_path(str(Path(__file__).with_name("ai_turn.py")))["AiTurn"]
     try:
-        MODES[job.d["kind"]](job)
+        with turn(lambda: job.flag("cancel") or job.flag("pause"), lambda text: job.emit(msg=text)):
+            for flag, status in (("cancel", "cancelled"), ("pause", "paused")):
+                if job.flag(flag):
+                    job.emit(status, msg="stopped before it began")
+                    return 0
+            MODES[job.d["kind"]](job)
     except Exception as e:  # the app reads the last line; the full traceback goes to the job log
         import traceback
 

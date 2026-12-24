@@ -494,10 +494,15 @@ def relaunch() -> None:
     import sys
 
     cmd = [sys.executable, *sys.argv[1:]] if getattr(sys, "frozen", False) else [sys.executable, "-m", "lodestar", *sys.argv[1:]]
+    from . import config
     from .util import NO_WINDOW
 
-    subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parent.parent), creationflags=NO_WINDOW,  # no console
-                     env=os.environ | {"LODESTAR_RESTART": "1"})  # already_open waits for this process to end
+    root = Path(__file__).resolve().parent.parent
+    # your .env lines are left out, so the new process reads them as they are now. Not when a .env in another start
+    # folder gave some: the new process starts in the install folder and would lose them
+    own = set() if Path.cwd() != root and (Path.cwd() / ".env").is_file() else config.DOTENV
+    subprocess.Popen(cmd, cwd=str(root), creationflags=NO_WINDOW,  # no console
+                     env={k: v for k, v in os.environ.items() if k not in own} | {"LODESTAR_RESTART": "1"})  # already_open waits
     from . import updater
 
     updater.unregister()  # os._exit below skips atexit; the new process must not wait on this one
